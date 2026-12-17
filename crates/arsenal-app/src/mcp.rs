@@ -162,8 +162,19 @@ fn tools(agent: &Agent) -> Vec<Value> {
                     }),
                 );
                 request["inputSchema"]["required"] = json!(["account", "method", "path"]);
+                let mut import = tool(
+                    "import_gitlab_variables",
+                    "Переносит переменные CI/CD проекта или группы GitLab в хранилище Arsenal. Запрос к GitLab выполняет Arsenal                      с токеном учётной записи, значения переменных агенту не передаются: в ответе только их число. Владелец                      подтверждает перенос. Создаются новые записи, существующие не меняются.",
+                    json!({
+                        "account": field("Имя или id учётной записи GitLab из list_accounts"),
+                        "project": field("Путь проекта или группы, например group/project, или числовой id"),
+                        "target": field("project (по умолчанию) или group"),
+                    }),
+                );
+                import["inputSchema"]["required"] = json!(["account", "project"]);
                 vec![
                     request,
+                    import,
                     tool(
                         "get_totp",
                         "Текущий код 2FA учётной записи, если владелец разрешил. Код действует valid_for_seconds секунд.",

@@ -9,7 +9,8 @@ use uuid::Uuid;
 
 use crate::{ImportItem, common::url_host};
 
-/// Поиск дублей: ключ по отпечатку, сервер по хосту, порту и пользователю, остальное по логину и адресу.
+/// Поиск дублей: ключ по отпечатку, сервер по хосту, порту и пользователю, переменные окружения с адресом
+/// (проект GitLab) по названию и адресу, остальное по логину и адресу.
 /// Записи из корзины не учитываются.
 #[derive(Default)]
 pub struct DuplicateIndex {
@@ -17,6 +18,7 @@ pub struct DuplicateIndex {
     servers: HashMap<(String, u16, String), Uuid>,
     hosts: HashMap<(String, u16), Uuid>,
     logins: HashMap<(String, String), Uuid>,
+    envs: HashMap<(String, String), Uuid>,
 }
 
 impl DuplicateIndex {
@@ -35,6 +37,9 @@ impl DuplicateIndex {
             }
             if let Some(k) = login(&e.username, &e.url) {
                 x.logins.entry(k).or_insert(e.id);
+            }
+            if let Some(k) = env(e.kind, &e.title, &e.url) {
+                x.envs.entry(k).or_insert(e.id);
             }
         }
         for (id, f) in fingerprints {
@@ -58,13 +63,24 @@ impl DuplicateIndex {
                 self.servers.get(&(host, port, user.to_lowercase())).copied()
             };
         }
-        self.logins.get(&login(user, i.patch.url.as_deref().unwrap_or(""))?).copied()
+        let url = i.patch.url.as_deref().unwrap_or("");
+        let same_env = env(i.kind, i.patch.title.as_deref().unwrap_or(""), url).and_then(|k| self.envs.get(&k).copied());
+        if same_env.is_some() {
+            return same_env;
+        }
+        self.logins.get(&login(user, url)?).copied()
     }
 }
 
 fn server<'a>(kind: Kind, attr: impl Fn(&str) -> Option<&'a String>) -> Option<(String, u16)> {
     let host = attr("host").filter(|h| kind == Kind::Server && !h.is_empty())?;
     Some((host.to_lowercase(), attr("port").and_then(|p| p.parse().ok()).unwrap_or(22)))
+}
+
+/// Набор переменных из сервиса: тот же проект и та же среда. Файл `.env` адреса не имеет и дублем не считается.
+fn env(kind: Kind, title: &str, url: &str) -> Option<(String, String)> {
+    (kind == Kind::Env && !title.is_empty() && !url.is_empty())
+        .then(|| (title.to_lowercase(), url.trim_end_matches('/').to_lowercase()))
 }
 
 /// Схема, регистр хоста и косая черта в конце значения не имеют.

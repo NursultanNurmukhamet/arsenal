@@ -254,3 +254,41 @@ fn parse_key_limits() {
     assert!(parse_key(&file(&key.public_key().to_bytes().unwrap()), None).is_ok());
     assert!(matches!(parse_key(&file(&other.public_key().to_bytes().unwrap()), None), Err(Error::Format(_))));
 }
+
+#[test]
+fn gitlab_variables() {
+    let json = r#"[
+        {"variable_type":"env_var","key":"DB_PASSWORD","value":"s3cr3t-db","protected":true,"masked":true,"environment_scope":"*"},
+        {"variable_type":"file","key":"KUBECONFIG","value":"apiVersion: v1\nkind: Config","environment_scope":"production"},
+        {"variable_type":"env_var","key":"API_TOKEN","value":"tok-prod","environment_scope":"production"},
+        {"variable_type":"env_var","key":"EMPTY","value":"","environment_scope":"*"},
+        {"variable_type":"env_var","key":"HIDDEN","value":null,"hidden":true,"environment_scope":"*"},
+        {"variable_type":"env_var","key":"bad name","value":"leak-me","environment_scope":"*"},
+        {"variable_type":"env_var","key":"ONLY_HIDDEN","value":null,"hidden":true,"environment_scope":"review/*"}
+    ]"#;
+    let p =
+        parse(Source::Gitlab, &Input { bytes: json.as_bytes(), file_name: "acme/shop", password: None, mapping: None }).unwrap();
+    assert!(p.plaintext && p.source == Source::Gitlab);
+    let titles: Vec<_> = p.items.iter().map(|i| i.patch.title.clone().unwrap()).collect();
+    assert_eq!(titles, ["acme/shop", "acme/shop (production)", "bad name", "acme/shop (review/*)"]);
+    assert!(p.items[3].error.as_deref().unwrap().contains("ONLY_HIDDEN") && p.items[3].patch.secrets.is_empty());
+    let all = &p.items[0];
+    assert_eq!(all.patch.secrets["env.DB_PASSWORD"].as_str(), "s3cr3t-db");
+    assert_eq!(all.patch.secrets.len(), 1);
+    let notes = all.patch.notes.clone().unwrap();
+    assert!(notes.contains("EMPTY") && notes.contains("HIDDEN (скрыта в GitLab)"), "{notes}");
+    let prod = &p.items[1];
+    assert_eq!(prod.patch.secrets["env.API_TOKEN"].as_str(), "tok-prod");
+    assert!(prod.patch.secrets["env.KUBECONFIG"].contains("kind: Config"));
+    assert!(prod.patch.notes.clone().unwrap().contains("KUBECONFIG"));
+    assert!(p.items[2].error.is_some() && p.items[2].patch.secrets.is_empty());
+    // Значения не попадают ни в ошибки, ни в заметки.
+    for i in &p.items {
+        let text = format!("{:?} {:?} {:?}", i.error, i.patch.notes, i.patch.title);
+        assert!(!text.contains("s3cr3t") && !text.contains("tok-prod") && !text.contains("leak-me"), "{text}");
+    }
+    let bad =
+        Input { bytes: b"{\"message\":\"401 Unauthorized secret-in-body\"}", file_name: "x", password: None, mapping: None };
+    let e = parse(Source::Gitlab, &bad).err().unwrap();
+    assert!(!format!("{e} {e:?}").contains("secret-in-body"));
+}

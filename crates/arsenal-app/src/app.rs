@@ -667,6 +667,7 @@ impl App {
             "browser" => tokio::task::block_in_place(|| self.call_browser(caller, method, params)),
             "entries" | "groups" | "vpn" => tokio::task::block_in_place(|| self.call_entries(caller, method, params)),
             "generate" | "password" | "keys" => tokio::task::block_in_place(|| self.call_generate(caller, method, params)),
+            "import" if method == "import.gitlab" => self.import_gitlab(caller, params).await,
             "import" | "export" => tokio::task::block_in_place(|| self.call_transfer(caller, method, params)),
             "vault" => tokio::task::block_in_place(|| self.call_vault(caller, method, params)),
             "audit" | "sync" | "backup" => tokio::task::block_in_place(|| self.call_files(caller, method, params)),

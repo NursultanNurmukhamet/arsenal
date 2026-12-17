@@ -687,6 +687,28 @@ async fn fake_service() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>
                 let reply = if first.contains("/redirect") {
                     "HTTP/1.1 302 Found\r\nLocation: http://evil.example/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                         .to_owned()
+                } else if first.starts_with("GET /api/v4/projects/42 ") && auth.contains("glpat-OWNER-TOKEN") {
+                    let body = r#"{"id":42,"path_with_namespace":"acme/shop"}"#;
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                } else if [
+                    "/api/v4/projects/acme%2Fshop/variables",
+                    "/api/v4/projects/42/variables",
+                    "/sub/api/v4/projects/sub%2Fonly/variables",
+                ]
+                .iter()
+                .any(|p| first.starts_with(&format!("GET {p}?")))
+                    && auth.contains("glpat-OWNER-TOKEN")
+                {
+                    // Поддельный GitLab: переменные проекта отдаются только с токеном владельца.
+                    let body = r#"[{"variable_type":"env_var","key":"DB_PASSWORD","value":"gl-db-pass-555","environment_scope":"*"},
+                        {"variable_type":"env_var","key":"DEPLOY_TOKEN","value":"gl-deploy-777","environment_scope":"production"}]"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                } else if first.contains("/api/v4/") {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 27\r\nConnection: close\r\n\r\n{\"message\":\"404 Not Found\"}"
+                        .to_owned()
                 } else {
                     let body = format!("{{\"you\":\"{first}\",\"echo\":\"{auth}\"}}");
                     format!(
@@ -699,6 +721,97 @@ async fn fake_service() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>
         }
     });
     (url, seen)
+}
+
+/// Переменные GitLab попадают в хранилище, а агент получает только их число.
+#[tokio::test(flavor = "multi_thread")]
+async fn gitlab_variables_reach_the_vault_but_not_the_agent() {
+    let f = Fixture::new().await;
+    let (url, seen) = fake_service().await;
+    let gitlab = f.add("token", "GitLab", json!({}), json!({ "value": "glpat-OWNER-TOKEN" })).await;
+    f.ok("entries.update", json!({ "id": gitlab, "patch": { "url": url.clone() } })).await;
+
+    // Владелец в интерфейсе: предпросмотр без значений, затем обычное применение импорта.
+    let preview = f.ok("import.gitlab", json!({ "account": gitlab, "project": "acme/shop" })).await;
+    assert_eq!(preview["source"], "gitlab");
+    assert_eq!(preview["rows"].as_array().unwrap().len(), 2, "{preview}");
+    assert_eq!(preview["rows"][0]["secrets"][0], "env.DB_PASSWORD");
+    assert!(!preview.to_string().contains("gl-db-pass") && !preview.to_string().contains("gl-deploy"), "{preview}");
+    assert!(seen.lock().unwrap().last().unwrap().contains("Bearer glpat-OWNER-TOKEN"));
+    assert_eq!(f.err("import.gitlab", json!({ "account": gitlab, "project": "acme/none" })).await, "not_found");
+    for bad in ["", "a b", "../x", "a?b=1", "a#b", "a\nb", "a//b"] {
+        assert_eq!(f.err("import.gitlab", json!({ "account": gitlab, "project": bad })).await, "invalid", "{bad}");
+    }
+    // Расширение и командная строка этот метод не вызывают.
+    for caller in [Caller::Cli, Caller::Browser] {
+        let r = f.app.call(caller, "import.gitlab", json!({ "account": gitlab, "project": "acme/shop" })).await;
+        assert_eq!(r.unwrap_err().code, "denied");
+    }
+
+    // Агент: без разрешения в записи нельзя, с разрешением после подтверждения владельца.
+    let a = f.agent(json!({ "ids": [gitlab] }), &["auth"], false).await;
+    let call = || a.tool("import_gitlab_variables", json!({ "account": "GitLab", "project": "acme/shop" }));
+    assert!(call().await.1);
+    let later = chrono::Utc::now() + chrono::Duration::minutes(5);
+    f.ok("entries.update", json!({ "id": gitlab, "patch": { "attrs": { "ai_auth_until": later } } })).await;
+    // Путь с посторонними символами до окна подтверждения не доходит.
+    assert!(a.tool("import_gitlab_variables", json!({ "account": "GitLab", "project": "acme/shop\nРазрешить всё" })).await.1);
+    assert!(f.ok("agents.approvals", Value::Null).await.as_array().unwrap().is_empty());
+    let (r, d) = tokio::join!(call(), f.decide("deny"));
+    assert!(r.1 && d["operation"] == "import" && d["detail"].as_str().unwrap().contains("acme/shop"), "{d}");
+    assert_eq!((d["allow_session"].as_bool(), d["dangerous"].as_bool()), (Some(false), Some(true)), "{d}");
+    assert_eq!(f.ok("entries.list", Value::Null).await.as_array().unwrap().len(), 1);
+
+    let (r, _) = tokio::join!(call(), f.decide("once"));
+    assert!(!r.1, "{}", r.0);
+    let out: Value = serde_json::from_str(&r.0).unwrap();
+    assert_eq!((out["variables"].as_u64(), out["entries_added"].as_u64()), (Some(2), Some(2)), "{out}");
+    assert!(!r.0.contains("gl-db-pass") && !r.0.contains("gl-deploy") && !r.0.contains("glpat"), "{}", r.0);
+
+    // Значения лежат в хранилище как секреты новых записей.
+    let list = f.ok("entries.list", Value::Null).await;
+    let prod = list.as_array().unwrap().iter().find(|e| e["title"] == "acme/shop (production)").expect("запись среды");
+    assert_eq!(prod["url"], format!("{url}/acme/shop"));
+    let secret = f.ok("entries.secret", json!({ "id": prod["id"], "field": "env.DEPLOY_TOKEN" })).await;
+    assert_eq!(secret["value"], "gl-deploy-777");
+    // Новые записи агенту не открыты, а в журнале нет значений.
+    assert!(!a.tool("list_accounts", json!({})).await.0.contains("acme/shop"));
+    let log = f.ok("audit.list", json!({ "limit": 100 })).await.to_string();
+    assert!(
+        log.contains("gitlab_fetch") && log.contains("\"import\"") && !log.contains("gl-db-pass") && !log.contains("gl-deploy"),
+        "{log}"
+    );
+
+    // Повтор не плодит дубли, агент «только чтение» не пишет.
+    let (r, _) = tokio::join!(call(), f.decide("once"));
+    let out: Value = serde_json::from_str(&r.0).unwrap();
+    assert_eq!((out["entries_added"].as_u64(), out["entries_skipped"].as_u64()), (Some(0), Some(2)), "{out}");
+    let ro = f.agent(json!({ "ids": [gitlab] }), &["auth"], true).await;
+    assert!(ro.tool("import_gitlab_variables", json!({ "account": "GitLab", "project": "acme/shop" })).await.1);
+
+    // По номеру проекта получается то же название, поэтому дубли находятся.
+    let by_id = f.ok("import.gitlab", json!({ "account": gitlab, "project": "42" })).await;
+    assert_eq!(by_id["rows"][0]["title"], "acme/shop");
+    assert!(by_id["rows"].as_array().unwrap().iter().all(|r| r["duplicate_of"].is_string()), "{by_id}");
+
+    // GitLab не в корне сайта: путь установки берётся из адреса записи.
+    let nested = f.add("token", "GitLab в папке", json!({}), json!({ "value": "glpat-OWNER-TOKEN" })).await;
+    f.ok("entries.update", json!({ "id": nested, "patch": { "url": format!("{url}/sub/") } })).await;
+    let p = f.ok("import.gitlab", json!({ "account": nested, "project": "sub/only" })).await;
+    assert_eq!(p["rows"].as_array().unwrap().len(), 2, "{p}");
+    assert_eq!(p["rows"][0]["host"], format!("{url}/sub/sub/only"));
+    assert_eq!(f.err("import.gitlab", json!({ "account": nested, "project": "acme/none" })).await, "not_found");
+
+    // Импорт агента не отнимает у владельца отмену его собственного импорта.
+    let rows: Vec<Value> = (0..2).map(|i| json!({ "index": i, "action": "add" })).collect();
+    let mine = f.ok("import.apply", json!({ "token": p["token"], "rows": rows })).await;
+    assert_eq!(mine["added"], 2);
+    let (r, _) = tokio::join!(call(), f.decide("once"));
+    assert!(!r.1, "{}", r.0);
+    assert_eq!(f.ok("import.undo", json!({ "undo": mine["undo"] })).await["removed"], 2);
+    // Неудачные запросы тоже есть в журнале.
+    let log = f.ok("audit.list", json!({ "limit": 200 })).await.to_string();
+    assert!(log.contains("acme/none: not_found"), "{log}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -725,7 +838,7 @@ async fn agents_log_in_through_arsenal_without_seeing_secrets() {
         .iter()
         .map(|t| t["name"].as_str().unwrap().into())
         .collect();
-    assert_eq!(names, ["list_accounts", "http_request", "get_totp", "get_secret"]);
+    assert_eq!(names, ["list_accounts", "http_request", "import_gitlab_variables", "get_totp", "get_secret"]);
 
     // Пока владелец ничего не выбрал, агент не видит ни одной записи и ничего не может.
     assert_eq!(a.tool("list_accounts", json!({})).await, ("[]".into(), false));

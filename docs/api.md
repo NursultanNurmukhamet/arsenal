@@ -143,12 +143,13 @@ interface Status {
 | Метод | Параметры | Результат |
 |---|---|---|
 | `import.preview` | `{source, path?, password?, mapping?}` | `ImportPreview` |
+| `import.gitlab` | `{account: id записи с адресом и токеном GitLab, project: 'group/project' или номер, target?: 'project' \| 'group'}` | `ImportPreview`. Запрос к GitLab выполняет приложение, значения переменных остаются в предпросмотре; дальше обычный `import.apply`. Только из интерфейса. Журнал `gitlab_fetch` |
 | `import.apply` | `{token, rows: {index, action: 'add' \| 'skip' \| 'merge' \| 'copy'}[]}` | `{added, merged, skipped, errors: string[], undo: string}` |
 | `import.undo` | `{undo}` | `{removed, kept}`: `kept` — записи, изменённые после импорта, они остались как есть |
 | `export.run` | `{format, path, scope: {all?: true, group?: string, ids?: string[]}, password?, master_password?, master_keyfile?}` `master_*` обязательны для всех форматов с секретами, в том числе зашифрованных | `{path, count}` |
 
 `source`: `kdbx`, `keepass_xml`, `keepass_csv`, `bitwarden_json`, `bitwarden_csv`, `onepassword_1pux`, `onepassword_csv`,
-`lastpass_csv`, `browser_csv`, `ssh_dir`, `known_hosts`, `ansible`, `putty`, `dotenv`, `csv`, `json`, `auto`.
+`lastpass_csv`, `browser_csv`, `ssh_dir`, `known_hosts`, `ansible`, `putty`, `dotenv`, `gitlab` (ответ API со списком переменных CI/CD), `csv`, `json`, `auto`.
 `format`: `kdbx`, `arsenal_json` (зашифрованный), `csv`, `bitwarden_json`, `ssh_config`, `ansible`, `dotenv`, `ppk`.
 
 ```ts

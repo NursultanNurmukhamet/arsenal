@@ -634,6 +634,11 @@ export class MockBackend implements Backend {
       this.imports.set(preview.token, preview);
       return preview;
     },
+    "import.gitlab": (p) => {
+      const preview = importPreview(uid(), "gitlab", text(p, "project"), null);
+      this.imports.set(preview.token, preview);
+      return preview;
+    },
     "import.apply": (p) => this.applyImport(p),
     "import.undo": (p) => {
       const ids = this.undo.get(text(p, "undo")) ?? [];

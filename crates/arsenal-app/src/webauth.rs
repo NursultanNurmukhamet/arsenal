@@ -222,6 +222,8 @@ pub struct Response {
     pub status: u16,
     pub content_type: String,
     pub location: Option<String>,
+    /// Заголовок `x-next-page`: номер следующей страницы списка, пустой на последней.
+    pub next_page: Option<String>,
     pub body: String,
     /// Ответ длиннее `max_output`.
     pub truncated: bool,
@@ -269,6 +271,7 @@ pub async fn send(
     })?;
     let header = |name: &str| r.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
     let (status, content_type, location) = (r.status().as_u16(), header("content-type").unwrap_or_default(), header("location"));
+    let next_page = header("x-next-page");
     let mut bytes = vec![];
     let mut overflow = false;
     while let Some(chunk) = r.chunk().await.map_err(|_| ApiError::new("io", "ответ сервиса оборвался"))? {
@@ -288,7 +291,7 @@ pub async fn send(
         }
         Err(_) => format!("[двоичные данные, {} байт]", bytes.len()),
     };
-    Ok(Response { status, content_type, location, body, truncated, overflow })
+    Ok(Response { status, content_type, location, next_page, body, truncated, overflow })
 }
 
 /// Обрезает уже замаскированный ответ до `max` байт. Если чтение остановилось на пределе, сначала

@@ -746,6 +746,42 @@ impl App {
                 })
                 .to_string())
             }
+            // Переменные CI/CD GitLab переносятся в хранилище, минуя агента: он получает только числа.
+            "import_gitlab_variables" => {
+                need(Operation::Auth)?;
+                #[derive(Deserialize)]
+                struct P {
+                    account: String,
+                    project: String,
+                    #[serde(default)]
+                    target: String,
+                }
+                let p: P = args(params)?;
+                let e = find(&p.account)?;
+                if !switch_on(&e, "ai_auth_until") {
+                    return Err(ApiError::denied("владелец не разрешил вход в этот сервис"));
+                }
+                if agent.read_only {
+                    return Err(ApiError::denied("агент в режиме «только чтение» не добавляет записи"));
+                }
+                // Путь проверяется до вопроса владельцу: в окне подтверждения не должно быть произвольного текста.
+                let (kind, project) = crate::transfer::gitlab_target(&p.target, &p.project)?;
+                let what = if kind == "groups" { "группы" } else { "проекта" };
+                let detail = format!("Перенести переменные CI/CD {what} {project} из GitLab в новые записи Arsenal");
+                // Запись в хранилище подтверждается каждый раз, без разрешения «на сессию».
+                let approved = self.authorize_with(&agent, &e, "import", &detail, &detail, false, true).await?;
+                self.agent_log(&agent, "import", Some(&e), &detail, "started", approved)?;
+                match self.import_gitlab_for_agent(&e, &p.target, &project).await {
+                    Ok((short, note)) => {
+                        self.agent_log(&agent, "import", Some(&e), &note, "ok", approved)?;
+                        Ok(short.to_string())
+                    }
+                    Err(err) => {
+                        self.agent_log(&agent, "import", Some(&e), &detail, "error", approved)?;
+                        Err(err)
+                    }
+                }
+            }
             "get_totp" => {
                 need(Operation::Auth)?;
                 #[derive(Deserialize)]

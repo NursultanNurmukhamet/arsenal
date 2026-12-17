@@ -22,6 +22,7 @@ mod duplicates;
 mod error;
 mod export;
 mod generic;
+mod gitlab;
 mod keepass;
 mod keepass_xml;
 mod keys;
@@ -93,13 +94,15 @@ pub enum Source {
     Ansible,
     Putty,
     Dotenv,
+    /// Ответ API GitLab со списком переменных CI/CD.
+    Gitlab,
     Csv,
     Json,
     Auto,
 }
 
 impl Source {
-    pub const ALL: [Source; 17] = [
+    pub const ALL: [Source; 18] = [
         Source::Kdbx,
         Source::KeepassXml,
         Source::KeepassCsv,
@@ -114,6 +117,7 @@ impl Source {
         Source::Ansible,
         Source::Putty,
         Source::Dotenv,
+        Source::Gitlab,
         Source::Csv,
         Source::Json,
         Source::Auto,
@@ -135,6 +139,7 @@ impl Source {
             Source::Ansible => "ansible",
             Source::Putty => "putty",
             Source::Dotenv => "dotenv",
+            Source::Gitlab => "gitlab",
             Source::Csv => "csv",
             Source::Json => "json",
             Source::Auto => "auto",
@@ -185,6 +190,7 @@ pub fn parse(source: Source, input: &Input) -> Result<Parsed> {
         Source::Ansible => ansible::parse(input),
         Source::Putty => putty::parse(input),
         Source::Dotenv => dotenv::parse(input),
+        Source::Gitlab => gitlab::parse(input),
         Source::Csv => generic::parse_csv(input),
         Source::Json => generic::parse_json(input),
         Source::Auto => Err(Error::UnknownFormat),

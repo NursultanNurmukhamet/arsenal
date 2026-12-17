@@ -10,7 +10,7 @@ import { TARGETS, guessMapping } from "./importMapping";
 import { Modal, Steps } from "../ui/Modal";
 import { PasswordInput } from "../ui/PasswordInput";
 import { useFieldName } from "../details/useFieldName";
-import { Button, Field, Notice, Select, cx } from "../ui/controls";
+import { Button, Field, Input, Notice, Select, cx } from "../ui/controls";
 
 const SOURCES = [
   "auto",
@@ -28,6 +28,7 @@ const SOURCES = [
   "putty",
   "ansible",
   "dotenv",
+  "gitlab",
   "csv",
   "json",
 ] as const;
@@ -43,6 +44,41 @@ interface SourceForm {
   source: Source;
   path: string;
   password: string;
+  /** GitLab: запись с адресом и токеном, путь проекта или группы. */
+  account: string;
+  project: string;
+  target: "project" | "group";
+}
+
+const GITLAB_TARGETS = ["project", "group"] as const;
+
+/** Переменные GitLab запрашивает само приложение: значения не проходят через файл и буфер обмена. */
+function GitlabStep({ form, onChange }: { form: SourceForm; onChange: (patch: Partial<SourceForm>) => void }) {
+  const t = useT();
+  const entries = useStore((s) => s.entries);
+  const accounts = entries.filter((e) => !e.trashed && /^https?:\/\//i.test(e.url.trim()) && e.secrets.length > 0);
+  return (
+    <>
+      <Notice>{t("gitlab.about")}</Notice>
+      {accounts.length === 0 ? (
+        <Notice tone="warn">{t("gitlab.no_accounts")}</Notice>
+      ) : (
+        <Field label={t("gitlab.account")} hint={t("gitlab.account_hint")}>
+          <Select
+            value={form.account}
+            onValue={(account) => onChange({ account })}
+            options={[{ value: "", label: t("gitlab.pick") }, ...accounts.map((e) => ({ value: e.id, label: `${e.title} · ${e.url}` }))]}
+          />
+        </Field>
+      )}
+      <Field label={t("gitlab.target")}>
+        <Select value={form.target} onValue={(target) => onChange({ target })} options={GITLAB_TARGETS.map((value) => ({ value, label: t(`gitlab.target.${value}`) }))} />
+      </Field>
+      <Field label={t("gitlab.project")} hint={t("gitlab.project_hint")}>
+        <Input mono value={form.project} onChange={(e) => onChange({ project: e.target.value })} placeholder="group/project" />
+      </Field>
+    </>
+  );
 }
 
 function SourceStep({ form, onChange }: { form: SourceForm; onChange: (patch: Partial<SourceForm>) => void }) {
@@ -65,7 +101,8 @@ function SourceStep({ form, onChange }: { form: SourceForm; onChange: (patch: Pa
           {t(`import.where.${pathless}`)}
         </Notice>
       )}
-      <div>
+      {source === "gitlab" && <GitlabStep form={form} onChange={onChange} />}
+      <div hidden={source === "gitlab"}>
         <span className="mb-1 block text-sm text-muted">{t(pathless ? "import.other_path" : "import.file")}</span>
         <button
           type="button"
@@ -249,7 +286,14 @@ const defaultAction = (row: ImportRow): ImportAction => (row.error || row.duplic
 
 export function ImportWizard({ path: initialPath, source: initialSource, onClose }: { path?: string; source?: string; onClose: () => void }) {
   const t = useT();
-  const [form, setForm] = useState<SourceForm>({ source: isSource(initialSource) ? initialSource : "auto", path: initialPath ?? "", password: "" });
+  const [form, setForm] = useState<SourceForm>({
+    source: isSource(initialSource) ? initialSource : "auto",
+    path: initialPath ?? "",
+    password: "",
+    account: "",
+    project: "",
+    target: "project",
+  });
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [actions, setActions] = useState<Actions>({});
@@ -270,12 +314,15 @@ export function ImportWizard({ path: initialPath, source: initialSource, onClose
 
   const load = (map: Record<string, string> = mapping) =>
     guard(async () => {
-      const next = await api<ImportPreview>("import.preview", {
-        source: form.source,
-        ...(form.path && { path: form.path }),
-        ...(form.password && { password: form.password }),
-        ...(Object.keys(map).length > 0 && { mapping: map }),
-      });
+      const next =
+        form.source === "gitlab"
+          ? await api<ImportPreview>("import.gitlab", { account: form.account, project: form.project.trim(), target: form.target })
+          : await api<ImportPreview>("import.preview", {
+              source: form.source,
+              ...(form.path && { path: form.path }),
+              ...(form.password && { password: form.password }),
+              ...(Object.keys(map).length > 0 && { mapping: map }),
+            });
       setPreview(next);
       setActions(Object.fromEntries(next.rows.map((r) => [r.index, defaultAction(r)])));
     });
@@ -307,7 +354,7 @@ export function ImportWizard({ path: initialPath, source: initialSource, onClose
 
   const step = result ? 2 : preview ? 1 : 0;
   const chosen = preview?.rows.filter((r) => actions[r.index] !== "skip").length ?? 0;
-  const fileless = !form.path && !pathlessOf(form.source);
+  const fileless = form.source === "gitlab" ? !form.account || !form.project.trim() : !form.path && !pathlessOf(form.source);
   const submit = () => {
     if (busy) return;
     if (step === 2) onClose();
