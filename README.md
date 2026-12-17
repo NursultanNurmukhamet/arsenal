@@ -2,6 +2,22 @@
 
 Локальное приложение для хранения секретов и SSH-ключей. Данные лежат в одном файле `.kdbx`, который открывает и KeePassXC. Облака и телеметрии нет.
 
+## Скачать
+
+Последняя версия — **0.1.1**. Нажмите на файл для своей системы, скачивание начнётся сразу:
+
+| Система | Файл |
+|---|---|
+| **Windows 10/11** | [Arsenal_0.1.1_x64-setup.exe](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.1/Arsenal_0.1.1_x64-setup.exe) |
+| Debian, Ubuntu | [Arsenal_0.1.1_amd64.deb](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.1/Arsenal_0.1.1_amd64.deb) |
+| Fedora, RHEL | [Arsenal-0.1.1-1.x86_64.rpm](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.1/Arsenal-0.1.1-1.x86_64.rpm) |
+| Другой Linux | [Arsenal_0.1.1_amd64.AppImage](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.1/Arsenal_0.1.1_amd64.AppImage) |
+| macOS (Apple Silicon и Intel) | [Arsenal_0.1.1_universal.dmg](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.1/Arsenal_0.1.1_universal.dmg) |
+
+Все версии — на [странице релизов](https://github.com/NursultanNurmukhamet/arsenal/releases/latest). На Windows при первом запуске возможно окно SmartScreen: «Подробнее» → «Выполнить в любом случае». Дальше приложение обновляется само.
+
+## Возможности
+
 - Библиотека серверов, ключей, паролей и токенов, подключение по SSH одной кнопкой.
 - Собственный ssh-agent: ключи только в памяти, на ограниченное время.
 - Ansible берёт инвентарь и секреты из Arsenal, файлов с ключами нет.
