@@ -23,6 +23,8 @@ pub trait Host: Send + Sync {
     fn show(&self) {}
     /// Кладёт секрет в буфер, исключая его из истории, и очищает через `seconds`, если содержимое не изменилось.
     fn copy_secret(&self, text: &str, seconds: u32) -> Result<()>;
+    /// Очищает буфер обмена, если в нём всё ещё секрет, скопированный приложением.
+    fn clear_clipboard(&self) {}
     fn terminals(&self) -> Vec<Terminal>;
     fn open_terminal(&self, terminal: &str, program: &Path, args: &[String], env: &[(String, String)]) -> Result<()>;
 

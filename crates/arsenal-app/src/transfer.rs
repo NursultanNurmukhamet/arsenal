@@ -325,12 +325,14 @@ impl App {
         let format = Format::parse(&p.format).ok_or_else(|| ApiError::invalid("неизвестный формат экспорта"))?;
         let mut g = self.lock();
         let o = g.open()?;
-        // Открытые секреты выдаются только после повторного ввода мастер-пароля (3.8.3).
-        if format.exposes_secrets() {
+        // Секреты покидают хранилище только после повторного ввода мастер-пароля (3.8.3). Это касается и
+        // зашифрованных форматов: пароль нового файла задаёт вызывающий, так что без проверки любой, кто
+        // дотянулся до открытого приложения, выгрузил бы всё хранилище под своим паролем.
+        if format.exposes_secrets() || format.encrypted() {
             let keyfile = p.master_keyfile.map(std::fs::read).transpose()?;
             let ok = p.master_password.is_some_and(|m| o.vault.verify_password(&m, keyfile.as_deref()));
             if !ok {
-                return Err(ApiError::new("wrong_key", "для открытых форматов нужен мастер-пароль хранилища"));
+                return Err(ApiError::new("wrong_key", "для экспорта секретов нужен мастер-пароль хранилища"));
             }
         }
         let groups = o.vault.groups();
@@ -358,8 +360,10 @@ impl App {
         if ids.is_empty() {
             return Err(ApiError::invalid("нечего экспортировать"));
         }
-        if p.path == o.vault.path() {
-            return Err(ApiError::invalid("нельзя экспортировать поверх открытого хранилища"));
+        // Сравниваются настоящие пути: ссылка на файл хранилища не должна пройти как другой файл.
+        let real = |x: &std::path::Path| std::fs::canonicalize(x).unwrap_or_else(|_| x.to_path_buf());
+        if real(&p.path) == real(o.vault.path()) || std::fs::symlink_metadata(&p.path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(ApiError::invalid("нельзя экспортировать поверх открытого хранилища или по ссылке"));
         }
         let password = p.password.as_ref().map(|x| x.as_str()).filter(|x| !x.is_empty());
         let data = arsenal_io::export(format, &o.vault, &ids, password)?;

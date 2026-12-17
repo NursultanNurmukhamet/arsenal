@@ -119,6 +119,10 @@ impl Host for Shell {
         self.clipboard.copy(text, seconds).map_err(unsupported)
     }
 
+    fn clear_clipboard(&self) {
+        let _ = self.clipboard.clear();
+    }
+
     fn terminals(&self) -> Vec<Terminal> {
         terminal::available().into_iter().map(|(id, name)| Terminal { id: id.into(), name: name.into() }).collect()
     }

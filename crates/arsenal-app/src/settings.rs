@@ -36,6 +36,9 @@ pub struct Settings {
     pub block_screenshots: bool,
     pub quick_unlock: bool,
     pub confirm_key_use: bool,
+    /// Доступ программ этого пользователя через `arsenal` и Ansible: `ask` (секреты после подтверждения
+    /// в приложении), `allow` (без вопросов) или `off`.
+    pub cli_access: String,
     pub hotkeys: BTreeMap<String, String>,
     pub card_size: String,
     pub view: String,
@@ -65,7 +68,8 @@ impl Default for Settings {
             start_hidden: false,
             block_screenshots: false,
             quick_unlock: false,
-            confirm_key_use: false,
+            confirm_key_use: true,
+            cli_access: "ask".into(),
             hotkeys: BTreeMap::new(),
             card_size: "m".into(),
             view: "grid".into(),
@@ -79,6 +83,7 @@ impl Settings {
         let ok = one_of(&self.language, &["ru", "en"])
             && one_of(&self.theme, &["dark", "light", "system"])
             && one_of(&self.card_size, &["s", "m", "l"])
+            && one_of(&self.cli_access, &["ask", "allow", "off"])
             && one_of(&self.view, &["grid", "list", "compact"])
             && (80..=150).contains(&self.zoom)
             && (1..=1440).contains(&self.lock_minutes)

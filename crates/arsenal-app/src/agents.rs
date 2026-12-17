@@ -29,6 +29,15 @@ use arsenal_core::totp::Totp;
 const APPROVAL_SECS: i64 = 120;
 const MAX_COMMAND: usize = 8 * 1024;
 const MAX_PENDING: usize = 20;
+/// Методы командной строки, которые выдают секреты или пользуются ключами, и как их назвать владельцу.
+const CLI_SECRETS: &[(&str, &str)] = &[
+    ("entries.secret", "Прочитать секрет записи"),
+    ("ssh.load_key", "Загрузить ключ в ssh-agent"),
+    ("ssh.command", "Подключение по SSH"),
+    ("export.run", "Экспорт хранилища"),
+];
+/// Что остаётся при выключенном канале: узнать состояние, заблокировать, остановить агентов.
+const CLI_ALWAYS: &[&str] = &["status", "vault.lock", "agents.emergency_stop"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -227,7 +236,7 @@ impl App {
                 let port = g.store.local.settings.mcp_port;
                 let o = g.open()?;
                 o.state.policy.agents.push(agent.clone());
-                o.save_state().inspect_err(|_| drop(o.state.policy.agents.pop()))?;
+                o.save_policy().inspect_err(|_| drop(o.state.policy.agents.pop()))?;
                 let mut ev = event(Caller::Ui, "agent_create", &agent.name);
                 ev.agent = Some(agent.id);
                 self.log(&mut g, ev)?;
@@ -265,7 +274,7 @@ impl App {
                     }
                 };
                 let after = a.clone();
-                if let Err(e) = o.save_state() {
+                if let Err(e) = o.save_policy() {
                     // Отзыв действует в памяти, даже если диск недоступен.
                     if action != "agent_revoke" {
                         o.state.policy.agents[i] = before;
@@ -321,7 +330,7 @@ impl App {
                 let mut g = self.lock();
                 let o = g.open()?;
                 let old = std::mem::replace(&mut o.state.policy.whitelist, rules.clone());
-                if let Err(e) = o.save_state() {
+                if let Err(e) = o.save_policy() {
                     o.state.policy.whitelist = old;
                     return Err(e);
                 }
@@ -342,7 +351,7 @@ impl App {
         let mut result = marked.map_err(ApiError::from);
         if let Some(o) = g.open.as_mut() {
             o.state.policy.agents.iter_mut().for_each(|a| a.revoked = true);
-            let saved = o.save_state();
+            let saved = o.save_policy();
             let _ = o.audit.append(event(Caller::Ui, "emergency_stop", ""));
             result = result.and(saved);
         }
@@ -379,9 +388,67 @@ impl App {
         }
     }
 
+    /// Канал командной строки открыт любой программе этого пользователя. Поэтому секреты и ключи через него
+    /// выдаются после подтверждения в приложении: один раз или до блокировки. Канал можно выключить совсем.
+    pub(crate) async fn cli_gate(&self, method: &str, params: &Value) -> Result<()> {
+        if CLI_ALWAYS.contains(&method) {
+            return Ok(());
+        }
+        match self.settings().cli_access.as_str() {
+            "allow" => return Ok(()),
+            "off" => return Err(ApiError::denied("доступ из командной строки выключен в настройках Arsenal")),
+            _ => {}
+        }
+        let Some((_, what)) = CLI_SECRETS.iter().find(|(m, _)| *m == method) else { return Ok(()) };
+        let grant = (Uuid::nil(), Uuid::nil(), "cli".to_owned());
+        {
+            let mut g = self.lock();
+            g.open()?;
+            if g.agents.granted.contains(&grant) {
+                return Ok(());
+            }
+        }
+        let target = ["name", "id", "format"].iter().find_map(|k| params.get(k)?.as_str()).unwrap_or("");
+        let detail = if target.is_empty() { (*what).to_owned() } else { format!("{what}: {target}") };
+        let now = Utc::now();
+        let approval = Approval {
+            id: Uuid::new_v4(),
+            agent: None,
+            agent_name: "CLI".into(),
+            entry: None,
+            entry_title: String::new(),
+            env: String::new(),
+            operation: "cli_access",
+            detail: detail.clone(),
+            dangerous: false,
+            allow_session: true,
+            created: now,
+            expires: now + chrono::Duration::seconds(APPROVAL_SECS),
+        };
+        let answer = self.ask(approval).await;
+        let mut g = self.lock();
+        let mut ev = event(Caller::Cli, "cli_access", detail);
+        ev.approved = Some(answer != Decision::Deny);
+        ev.outcome = if answer == Decision::Deny { "denied" } else { "ok" }.into();
+        self.log(&mut g, ev)?;
+        match answer {
+            Decision::Deny => Err(ApiError::denied("владелец не подтвердил доступ из командной строки")),
+            Decision::Session => {
+                g.agents.granted.insert(grant);
+                Ok(())
+            }
+            Decision::Once => Ok(()),
+        }
+    }
+
     /// Подтверждение использования ключа из ssh-agent, если оно включено в настройках.
+    /// «На сессию» разрешает этот ключ до блокировки: иначе Ansible на десятки серверов спрашивал бы каждый раз.
     pub(crate) async fn confirm_key_use(&self, key: String) -> bool {
         if !self.settings().confirm_key_use {
+            return true;
+        }
+        let grant = (Uuid::nil(), Uuid::nil(), format!("key_use\0{key}"));
+        if self.lock().agents.granted.contains(&grant) {
             return true;
         }
         let now = Utc::now();
@@ -395,12 +462,16 @@ impl App {
             operation: "key_use",
             detail: "Программа просит подписать вход этим ключом".into(),
             dangerous: false,
-            allow_session: false,
+            allow_session: true,
             created: now,
             expires: now + chrono::Duration::seconds(APPROVAL_SECS),
         };
-        let ok = self.ask(approval).await == Decision::Once;
+        let answer = self.ask(approval).await;
+        let ok = answer != Decision::Deny;
         let mut g = self.lock();
+        if answer == Decision::Session {
+            g.agents.granted.insert(grant);
+        }
         let mut ev = event(Caller::Ui, "key_use", key);
         ev.approved = Some(ok);
         ev.outcome = if ok { "ok" } else { "denied" }.into();
@@ -653,7 +724,8 @@ impl App {
                     (auth, secrets)
                 };
                 let timeout = Duration::from_secs(agent.timeout_secs);
-                let r = match webauth::send(&req, auth, timeout, agent.max_output).await {
+                let margin = policy::mask_margin(&secrets);
+                let r = match webauth::send(&req, auth, timeout, agent.max_output, margin).await {
                     Ok(r) => r,
                     Err(err) => {
                         self.agent_log(&agent, "auth", Some(&e), &detail, "error", approved)?;
@@ -661,7 +733,8 @@ impl App {
                     }
                 };
                 self.agent_log(&agent, "auth", Some(&e), &detail, &format!("http {}", r.status), approved)?;
-                let mut body = policy::mask(&r.body, &secrets);
+                // Сначала маскирование, потом обрезка: иначе половина секрета на границе прошла бы как есть.
+                let mut body = webauth::clip(policy::mask(&r.body, &secrets), agent.max_output, margin, r.overflow);
                 if r.truncated {
                     body += "\n[обрезано: превышен размер вывода]";
                 }
@@ -695,8 +768,9 @@ impl App {
     }
 
     /// Запрос в сервис подтверждается как команда: GET и HEAD как из белого списка, DELETE как опасная.
+    /// Владелец видит заголовки и тело; разрешение «на сеанс» действует только на точно такой же запрос.
     async fn authorize_http(&self, agent: &Agent, e: &EntryView, req: &webauth::Request) -> Result<Option<bool>> {
-        self.authorize_with(agent, e, "auth", &req.detail(), req.safe(), req.method == "DELETE").await
+        self.authorize_with(agent, e, "auth", &req.detail(), &req.shown(), req.safe(), req.method == "DELETE").await
     }
 
     /// Возвращает `Some(true)`, если владелец подтвердил, `None`, если подтверждение не требовалось.
@@ -709,15 +783,18 @@ impl App {
             // Подпись, секреты и коды 2FA в белый список не входят и без вопроса не выполняются.
             (false, false)
         };
-        self.authorize_with(agent, e, operation, detail, listed, dangerous).await
+        self.authorize_with(agent, e, operation, detail, detail, listed, dangerous).await
     }
 
+    /// `detail` идёт в журнал и служит ключом разрешения на сеанс, `shown` видит владелец.
+    #[allow(clippy::too_many_arguments)]
     async fn authorize_with(
         &self,
         agent: &Agent,
         e: &EntryView,
         operation: &'static str,
         detail: &str,
+        shown: &str,
         listed: bool,
         dangerous: bool,
     ) -> Result<Option<bool>> {
@@ -748,7 +825,7 @@ impl App {
                 entry_title: e.title.clone(),
                 env: e.attrs.get("env").cloned().unwrap_or_default(),
                 operation,
-                detail: detail.to_owned(),
+                detail: shown.to_owned(),
                 dangerous,
                 allow_session,
                 created: now,
@@ -768,12 +845,10 @@ impl App {
     }
 }
 
-/// Поля, которые владелец разрешил показывать. Без списка (записи до выбора полей) разрешены все.
+/// Поля, которые владелец разрешил показывать. Без явного списка не выдаётся ничего:
+/// разрешение «все поля» включало бы и те, что появятся в записи позже.
 fn field_allowed(e: &EntryView, field: &str) -> bool {
-    match e.attrs.get("ai_secret_fields") {
-        Some(list) => list.split(',').map(str::trim).any(|f| !f.is_empty() && f == field),
-        None => true,
-    }
+    e.attrs.get("ai_secret_fields").is_some_and(|list| list.split(',').map(str::trim).any(|f| !f.is_empty() && f == field))
 }
 
 /// Адрес сервиса без пути и параметров: в них бывают токены.

@@ -16,9 +16,7 @@ for b in arsenal arsenal-browser-host; do
   lipo -create "src-tauri/binaries/$b-aarch64-apple-darwin" "src-tauri/binaries/$b-x86_64-apple-darwin" \
     -output "src-tauri/binaries/$b-universal-apple-darwin"
 done
-# Ключ подписи обновлений задан (только в релизе) — добавляем артефакты автообновления (.app.tar.gz).
-sign=()
-[[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]] && sign=(--config src-tauri/tauri.updater.conf.json)
 # Подпись «-» (ad-hoc) не заменяет сертификат Apple, но без неё macOS считает скачанную программу повреждённой.
+# Папка .app нужна для архива автообновления: его собирает и подписывает release.yml.
 pnpm tauri build --target universal-apple-darwin --bundles dmg,app \
-  --config src-tauri/tauri.bundle.conf.json --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}' "${sign[@]}" "$@"
+  --config src-tauri/tauri.bundle.conf.json --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}' "$@"

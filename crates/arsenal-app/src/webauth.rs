@@ -8,6 +8,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 use arsenal_core::model::EntryView;
 use base64::{Engine, engine::general_purpose::STANDARD};
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -16,8 +17,11 @@ use crate::{
 };
 
 pub const MAX_BODY: usize = 1024 * 1024;
+/// Сколько символов тела показывается владельцу в окне подтверждения.
+const SHOWN_BODY: usize = 4000;
 const METHODS: &[&str] = &["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"];
-/// Заголовки, которые агент задать не может: ими подменяют вход, адрес или длину тела.
+/// Заголовки, которые агент задать не может: ими подменяют вход, адрес, метод или длину тела.
+/// Кроме списка запрещены приставки `proxy-`, `sec-` и `x-forwarded-`.
 const RESERVED: &[&str] = &[
     "authorization",
     "proxy-authorization",
@@ -30,8 +34,21 @@ const RESERVED: &[&str] = &[
     "te",
     "trailer",
     "forwarded",
-    "x-forwarded-for",
-    "x-forwarded-host",
+    "via",
+    "expect",
+    "keep-alive",
+    "origin",
+    // Сервер или прокси за ним выполнит другой метод или путь, а владелец одобрил и увидел в журнале не его.
+    "x-http-method-override",
+    "x-http-method",
+    "x-method-override",
+    "x-original-url",
+    "x-original-uri",
+    "x-rewrite-url",
+    "x-original-host",
+    "x-host",
+    "x-real-ip",
+    "x-client-ip",
 ];
 
 /// Как Arsenal входит в сервис от имени владельца. Задаётся в записи атрибутом `ai_auth`.
@@ -109,9 +126,44 @@ impl Request {
         matches!(self.method.as_str(), "GET" | "HEAD")
     }
 
-    /// Что видит владелец в запросе подтверждения.
+    /// Строка для журнала и ключ разрешения «на сеанс». В неё входит отпечаток заголовков и тела:
+    /// одобрение одного запроса не распространяется на запрос с другим телом по тому же пути,
+    /// а по журналу видно, что именно было отправлено, без самих данных.
     pub fn detail(&self) -> String {
-        format!("{} {}", self.method, self.path)
+        let mut out = format!("{} {}", self.method, self.path);
+        if self.headers.is_empty() && self.body.is_none() {
+            return out;
+        }
+        let mut h = Sha256::new();
+        for (name, value) in &self.headers {
+            h.update(name.to_ascii_lowercase().as_bytes());
+            h.update([0]);
+            h.update(value.as_bytes());
+            h.update([0]);
+        }
+        h.update([1]);
+        h.update(self.body.as_deref().unwrap_or("").as_bytes());
+        let print: String = h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
+        let size = self.body.as_ref().map_or(0, String::len);
+        out.push_str(&format!(" [заголовков: {}, тело: {size} байт, sha256 {print}]", self.headers.len()));
+        out
+    }
+
+    /// Что видит владелец в запросе подтверждения: метод, путь, заголовки и начало тела.
+    pub fn shown(&self) -> String {
+        let mut out = self.detail();
+        for (name, value) in &self.headers {
+            out.push_str(&format!("\n{name}: {value}"));
+        }
+        if let Some(body) = &self.body {
+            let head: String = body.chars().take(SHOWN_BODY).collect();
+            out.push_str("\n\n");
+            out.push_str(&head);
+            if head.len() < body.len() {
+                out.push_str(&format!("\n[и ещё {} байт]", body.len() - head.len()));
+            }
+        }
+        out
     }
 }
 
@@ -147,6 +199,7 @@ pub fn build(
             || RESERVED.contains(&lower.as_str())
             || lower.starts_with("proxy-")
             || lower.starts_with("sec-")
+            || lower.starts_with("x-forwarded-")
         {
             return Err(ApiError::invalid(format!("заголовок нельзя задать: {name}")));
         }
@@ -170,11 +223,24 @@ pub struct Response {
     pub content_type: String,
     pub location: Option<String>,
     pub body: String,
+    /// Ответ длиннее `max_output`.
     pub truncated: bool,
+    /// Чтение остановлено на пределе: в конце текста может стоять начало секрета.
+    pub overflow: bool,
 }
 
 /// Выполняет запрос. Перенаправления не выполняются: учётные данные не уйдут на другой адрес.
-pub async fn send(req: &Request, auth: (String, Zeroizing<String>), timeout: Duration, max_output: usize) -> Result<Response> {
+///
+/// Читается на `margin` байт больше предела: секрет на границе обрезки попадёт в текст целиком и будет
+/// скрыт. До `max_output` текст обрезается уже после маскирования (см. `clip`).
+pub async fn send(
+    req: &Request,
+    auth: (String, Zeroizing<String>),
+    timeout: Duration,
+    max_output: usize,
+    margin: usize,
+) -> Result<Response> {
+    let limit = max_output.saturating_add(margin);
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout)
@@ -204,24 +270,44 @@ pub async fn send(req: &Request, auth: (String, Zeroizing<String>), timeout: Dur
     let header = |name: &str| r.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
     let (status, content_type, location) = (r.status().as_u16(), header("content-type").unwrap_or_default(), header("location"));
     let mut bytes = vec![];
-    let mut truncated = false;
+    let mut overflow = false;
     while let Some(chunk) = r.chunk().await.map_err(|_| ApiError::new("io", "ответ сервиса оборвался"))? {
         bytes.extend_from_slice(&chunk);
-        if bytes.len() > max_output {
-            bytes.truncate(max_output);
-            truncated = true;
+        if bytes.len() > limit {
+            bytes.truncate(limit);
+            overflow = true;
             break;
         }
     }
+    let truncated = bytes.len() > max_output;
     let body = match std::str::from_utf8(&bytes) {
         Ok(t) => t.to_owned(),
         // Обрезка могла разрезать символ: последние байты отбрасываются.
-        Err(e) if truncated && e.valid_up_to() + 4 >= bytes.len() => {
+        Err(e) if overflow && e.valid_up_to() + 4 >= bytes.len() => {
             String::from_utf8_lossy(&bytes[..e.valid_up_to()]).into_owned()
         }
         Err(_) => format!("[двоичные данные, {} байт]", bytes.len()),
     };
-    Ok(Response { status, content_type, location, body, truncated })
+    Ok(Response { status, content_type, location, body, truncated, overflow })
+}
+
+/// Обрезает уже замаскированный ответ до `max` байт. Если чтение остановилось на пределе, сначала
+/// отбрасывается хвост длиной `margin`: в нём могло остаться начало секрета, которое маскирование не узнало.
+pub fn clip(mut masked: String, max: usize, margin: usize, overflow: bool) -> String {
+    let cut = |s: &mut String, mut at: usize| {
+        while !s.is_char_boundary(at) {
+            at -= 1;
+        }
+        s.truncate(at);
+    };
+    if overflow {
+        let at = masked.len().saturating_sub(margin);
+        cut(&mut masked, at);
+    }
+    if masked.len() > max {
+        cut(&mut masked, max);
+    }
+    masked
 }
 
 #[cfg(test)]
@@ -277,6 +363,14 @@ mod tests {
             "Proxy-Authorization",
             "Content-Length",
             "X-Forwarded-For",
+            "X-Forwarded-Proto",
+            "X-HTTP-Method-Override",
+            "x-http-method",
+            "X-Method-Override",
+            "X-Original-URL",
+            "X-Rewrite-URL",
+            "X-Original-Host",
+            "Origin",
             "Sec-Fetch-Site",
             "bad name",
         ] {
@@ -287,6 +381,38 @@ mod tests {
         assert!(build(&e, "GET", "/", &h, None).is_err());
         let h = BTreeMap::from([("Accept".to_owned(), "application/json".to_owned())]);
         assert_eq!(build(&e, "GET", "/", &h, None).unwrap().headers.len(), 1);
+    }
+
+    #[test]
+    fn owner_sees_and_approves_the_whole_request() {
+        let e = entry("https://api.example.com", &[]);
+        let none = BTreeMap::new();
+        let a = build(&e, "POST", "/v1/users", &none, Some(r#"{"role":"reader"}"#.into())).unwrap();
+        let b = build(&e, "POST", "/v1/users", &none, Some(r#"{"role":"admin"}"#.into())).unwrap();
+        // Разрешение «на сеанс» привязано к detail: другое тело требует нового подтверждения.
+        assert_ne!(a.detail(), b.detail());
+        assert!(a.detail().starts_with("POST /v1/users [заголовков: 0, тело: 17 байт, sha256 "));
+        assert!(!a.detail().contains("reader"), "тело в журнал не попадает");
+        assert!(a.shown().contains(r#"{"role":"reader"}"#));
+        let h = BTreeMap::from([("Content-Type".to_owned(), "text/plain".to_owned())]);
+        let c = build(&e, "POST", "/v1/users", &h, Some(r#"{"role":"reader"}"#.into())).unwrap();
+        assert_ne!(a.detail(), c.detail());
+        assert!(c.shown().contains("Content-Type: text/plain"));
+        // Запрос без тела и заголовков выглядит как раньше.
+        assert_eq!(build(&e, "GET", "/v1/users", &none, None).unwrap().detail(), "GET /v1/users");
+        let long = build(&e, "POST", "/x", &none, Some("я".repeat(5000))).unwrap();
+        assert!(long.shown().ends_with("[и ещё 2000 байт]"));
+    }
+
+    #[test]
+    fn clipping_drops_a_partial_secret() {
+        // Чтение остановилось на пределе: хвост, где могло остаться начало секрета, отбрасывается.
+        assert_eq!(clip("0123456789abcdSECR".into(), 10, 8, true), "0123456789");
+        assert_eq!(clip("0123SECR".into(), 10, 6, true), "01");
+        // Ответ прочитан целиком: только обрезка до предела.
+        assert_eq!(clip("0123456789abcd".into(), 10, 8, false), "0123456789");
+        assert_eq!(clip("короче".into(), 100, 8, false), "короче");
+        assert_eq!(clip("привет".into(), 3, 0, false), "п");
     }
 
     #[test]

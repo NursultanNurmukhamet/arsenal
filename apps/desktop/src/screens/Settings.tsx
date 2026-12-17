@@ -156,6 +156,7 @@ function Security() {
 function Ssh() {
   const t = useT();
   const terminal = useStore((s) => s.settings.terminal);
+  const cliAccess = useStore((s) => s.settings.cli_access);
   const autoCheck = useStore((s) => s.prefs.autoCheck);
   const [terminals, setTerminals] = useState<{ id: string; name: string }[]>([]);
   useEffect(() => {
@@ -175,6 +176,15 @@ function Ssh() {
         </Line>
         <NumberLine name="key_minutes" label={t("settings.key_minutes")} hint={t("settings.key_minutes_hint")} unit={t("unit.min")} min={1} max={43200} />
         <Switch name="confirm_key_use" label={t("settings.confirm_key_use")} hint={t("settings.confirm_key_use_hint")} />
+        <Line label={t("settings.cli_access")} hint={t("settings.cli_access_hint")}>
+          <Select
+            aria-label={t("settings.cli_access")}
+            className="w-56"
+            value={cliAccess}
+            onValue={(value) => void setSettings({ cli_access: value as "ask" | "allow" | "off" })}
+            options={(["ask", "allow", "off"] as const).map((value) => ({ value, label: t(`cli_access.${value}`) }))}
+          />
+        </Line>
         <Toggle checked={autoCheck} onChange={(on) => setPrefs({ autoCheck: on })} label={t("settings.auto_check")} hint={t("settings.auto_check_hint")} />
       </Section>
       <Section title={t("settings.ssh_programs")}>

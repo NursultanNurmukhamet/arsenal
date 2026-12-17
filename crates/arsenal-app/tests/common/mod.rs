@@ -92,7 +92,9 @@ impl Fixture {
         let endpoint = arsenal_core::ipc::endpoint(&name).unwrap();
         let app = App::start(&dir.path().join("data"), host.clone(), &endpoint).unwrap();
         let f = Fixture { dir, host, app, port };
-        f.ok("settings.set", json!({ "mcp_port": port, "mcp_enabled": true })).await;
+        // Подтверждения канала командной строки и ssh-agent проверяются отдельным тестом.
+        let quiet = json!({ "mcp_port": port, "mcp_enabled": true, "cli_access": "allow", "confirm_key_use": false });
+        f.ok("settings.set", quiet).await;
         f.ok("vault.create", json!({ "path": f.vault(), "password": MASTER })).await;
         f
     }

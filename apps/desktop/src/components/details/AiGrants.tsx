@@ -45,7 +45,9 @@ export function AiGrants({ entry }: { entry: EntryView }) {
   const toggle = (name: string, on: boolean, extra: Record<string, string> = {}) => save({ [name]: on ? until(hours) : "", ...(on ? extra : {}) });
 
   const fields = entry.secrets.filter((f) => f !== PRIVATE_KEY && f !== "otp");
-  const shown = a.ai_secret_fields === undefined ? fields : a.ai_secret_fields.split(",").filter(Boolean);
+  // Без сохранённого списка ядро не выдаёт ни одного поля. При включении разрешения список
+  // записывается явно: все поля, пока владелец не сузит выбор.
+  const shown = a.ai_secret_fields === undefined ? (isOn(a.ai_secret_until) ? [] : fields) : a.ai_secret_fields.split(",").filter(Boolean);
   const scheme: Scheme = SCHEMES.find((s) => s === a.ai_auth) ?? "bearer";
   const authField = a.ai_auth_field || (entry.secrets.includes("Password") ? "Password" : (fields[0] ?? "Password"));
   const hasUrl = /^https?:\/\//i.test(entry.url.trim());

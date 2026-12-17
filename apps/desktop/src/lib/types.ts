@@ -263,6 +263,7 @@ export interface Settings {
   block_screenshots: boolean;
   quick_unlock: boolean;
   confirm_key_use: boolean;
+  cli_access: "ask" | "allow" | "off";
   hotkeys: Record<string, string>;
   card_size: CardSize;
   view: ViewMode;

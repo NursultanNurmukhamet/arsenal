@@ -18,7 +18,6 @@ use crate::{
 };
 
 pub const MAGIC: [u8; 4] = [0x03, 0xD9, 0xA2, 0x9A];
-const MAX_AES_ROUNDS: u64 = 300_000_000;
 
 pub fn parse(input: &Input) -> Result<Parsed> {
     let password = input.password.filter(|p| !p.is_empty()).ok_or(Error::PasswordRequired)?;
@@ -110,87 +109,12 @@ fn u32_at(b: &[u8], at: usize) -> Option<u32> {
 
 /// Длины полей и параметры KDF: keepass им доверяет, а файл может быть чужим.
 fn check_header(b: &[u8]) -> Result<()> {
-    let bad = || format("заголовок базы KeePass");
-    let heavy = || Error::Unsupported("слишком тяжёлые параметры шифрования базы".into());
-    if b.get(..4) != Some(&MAGIC) {
-        return Err(bad());
-    }
-    match u32_at(b, 4).ok_or_else(bad)? {
-        0xB54B_FB65 => {
-            let rounds = u32_at(b, 120).ok_or_else(bad)?;
-            return if u64::from(rounds) > MAX_AES_ROUNDS { Err(heavy()) } else { Ok(()) };
-        }
-        0xB54B_FB67 => {}
-        _ => return Err(Error::Unsupported("версия базы KeePass".into())),
-    }
-    let major = u32_at(b, 8).ok_or_else(bad)? >> 16;
-    let size = if major >= 4 { 4 } else { 2 };
-    let mut at = 12usize;
-    loop {
-        let id = *b.get(at).ok_or_else(bad)?;
-        let raw = b.get(at + 1..at + 1 + size).ok_or_else(bad)?;
-        let len = raw.iter().rev().fold(0usize, |a, x| a << 8 | usize::from(*x));
-        let start = at + 1 + size;
-        let value = b.get(start..start.checked_add(len).ok_or_else(bad)?).ok_or_else(bad)?;
-        at = start + len;
-        match (id, major >= 4) {
-            (0, _) => return Ok(()),
-            (3, _) | (10, false) if len != 4 => return Err(bad()),
-            (6, false) => {
-                let rounds = u64::from_le_bytes(value.try_into().map_err(|_| bad())?);
-                if rounds > MAX_AES_ROUNDS {
-                    return Err(heavy());
-                }
-            }
-            (11, true) => {
-                let d = variant_dictionary(value).ok_or_else(bad)?;
-                let get = |n: &str| d.iter().find(|(k, _)| *k == n.as_bytes()).map_or(0, |(_, v)| *v);
-                let (memory, passes) = (get("M") / 1024 / 1024, get("I"));
-                let lanes = get("P");
-                if get("R") > MAX_AES_ROUNDS || memory > 2048 || memory.saturating_mul(passes) > 64 * 1024 || lanes > 64 {
-                    return Err(heavy());
-                }
-                // Без нижней границы память в 0 даёт бесполезно долгий перебор итераций.
-                if passes > 100_000 {
-                    return Err(heavy());
-                }
-            }
-            (12, true) => {
-                variant_dictionary(value).ok_or_else(bad)?;
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Числовые значения словаря; `None`, если длины не соответствуют типам.
-fn variant_dictionary(b: &[u8]) -> Option<Vec<(&[u8], u64)>> {
-    let mut out = vec![];
-    let mut at = 2;
-    loop {
-        let kind = *b.get(at)?;
-        if kind == 0 {
-            return Some(out);
-        }
-        let key_len = u32_at(b, at + 1)? as usize;
-        let key = b.get(at + 5..(at + 5).checked_add(key_len)?)?;
-        at += 5 + key_len;
-        let len = u32_at(b, at)? as usize;
-        let value = b.get(at + 4..(at + 4).checked_add(len)?)?;
-        at += 4 + len;
-        let want = match kind {
-            0x04 | 0x0C => 4,
-            0x05 | 0x0D => 8,
-            0x08 => 1,
-            _ => len,
-        };
-        if len != want {
-            return None;
-        }
-        if matches!(kind, 0x04 | 0x05) {
-            out.push((key, value.iter().rev().fold(0u64, |a, x| a << 8 | u64::from(*x))));
-        }
-    }
+    use arsenal_core::header::{HeaderError, IMPORT, check};
+    check(b, &IMPORT).map_err(|e| match e {
+        HeaderError::Bad => format("заголовок базы KeePass"),
+        HeaderError::Heavy => Error::Unsupported("слишком тяжёлые параметры шифрования базы".into()),
+        HeaderError::Version => Error::Unsupported("версия базы KeePass".into()),
+    })
 }
 
 /// Копия базы только с выбранными записями: поля, история, вложения, значки и группы сохраняются как есть.

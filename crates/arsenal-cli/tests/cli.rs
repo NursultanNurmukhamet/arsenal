@@ -51,6 +51,7 @@ async fn commands() {
 
     let app = App::start(&dir.path().join("data"), Arc::new(Quiet), agent.to_str().unwrap()).unwrap();
     service::serve(&app, &svc_path).unwrap();
+    app.call(Caller::Ui, "settings.set", json!({ "cli_access": "allow", "confirm_key_use": false })).await.unwrap();
     assert_eq!(run(&["list"]).status.code(), Some(4));
     let vault = dir.path().join("v.kdbx");
     let ui = |m: &'static str, p: Value| {

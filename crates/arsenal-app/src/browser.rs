@@ -57,23 +57,66 @@ pub fn origin(url: &str) -> Option<Origin> {
 ///
 /// - страница только http или https;
 /// - запись https не отдаётся странице http: иначе подменённая сеть получила бы пароль;
-/// - хост страницы совпадает с хостом записи или это его поддомен (`login.example.com` для
-///   `example.com`), но не наоборот; IP-адреса только точно;
+/// - запись без схемы считается https; по http она подходит только IP-адресу и `localhost`,
+///   где https обычно нет;
+/// - хост страницы совпадает с хостом записи, `www.` не различается;
+/// - поддомены подходят, только если владелец написал это явно: `*.example.com`. Сам по себе
+///   `example.com` поддоменам не отдаётся: на них бывают чужие страницы (хостинг, песочницы);
+/// - IP-адреса только точно;
 /// - порт, если он есть в записи или на странице, должен совпадать.
 pub fn matches(entry: &str, page: &str) -> bool {
-    let (Some(e), Some(p)) = (origin(entry), origin(page)) else { return false };
-    let Some(page_scheme) = p.scheme.as_deref() else { return false };
-    if e.scheme.as_deref() == Some("https") && page_scheme != "https" {
-        return false;
+    relation(entry, page).is_some()
+}
+
+/// Запись относится именно к этому хосту, а не к домену выше через `*.`.
+/// Только такую запись страница может предложить обновить.
+pub fn matches_exactly(entry: &str, page: &str) -> bool {
+    relation(entry, page) == Some(Relation::Exact)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Relation {
+    Exact,
+    Wildcard,
+}
+
+fn is_ip(host: &str) -> bool {
+    host.starts_with('[') || host.parse::<std::net::Ipv4Addr>().is_ok()
+}
+
+fn relation(entry: &str, page: &str) -> Option<Relation> {
+    let (e, p) = (origin(entry)?, origin(page)?);
+    let page_scheme = p.scheme.as_deref()?;
+    if p.host.contains('*') {
+        return None;
+    }
+    let local = |h: &str| is_ip(h) || h == "localhost";
+    let https_only = match e.scheme.as_deref() {
+        Some("https") => true,
+        Some(_) => false,
+        None => !local(&e.host),
+    };
+    if https_only && page_scheme != "https" {
+        return None;
     }
     if e.port != p.port {
-        return false;
+        return None;
     }
-    let ip = |h: &str| h.starts_with('[') || h.parse::<std::net::Ipv4Addr>().is_ok();
-    if ip(&e.host) || ip(&p.host) {
-        return e.host == p.host;
+    if let Some(parent) = e.host.strip_prefix("*.") {
+        // Звёздочка только целой меткой слева и только над доменом из двух и более меток.
+        if parent.contains('*') || !parent.contains('.') || is_ip(parent) || is_ip(&p.host) {
+            return None;
+        }
+        return (p.host == parent || p.host.ends_with(&format!(".{parent}"))).then_some(Relation::Wildcard);
     }
-    p.host == e.host || p.host.ends_with(&format!(".{}", e.host))
+    if e.host.contains('*') {
+        return None;
+    }
+    if is_ip(&e.host) || is_ip(&p.host) {
+        return (e.host == p.host).then_some(Relation::Exact);
+    }
+    let bare = |h: &str| h.strip_prefix("www.").unwrap_or(h).to_owned();
+    (bare(&e.host) == bare(&p.host)).then_some(Relation::Exact)
 }
 
 /// Название новой записи по адресу страницы: хост без `www.`.
@@ -125,17 +168,34 @@ mod tests {
 
     #[test]
     fn matching_rules() {
-        // Совпадение и поддомены.
         assert!(matches("https://example.com", "https://example.com/login"));
-        assert!(matches("https://example.com", "https://login.example.com/"));
-        assert!(matches("example.com", "http://example.com/"));
+        assert!(matches("https://example.com", "https://www.example.com/"));
+        assert!(matches("https://www.example.com", "https://example.com/"));
+        assert!(matches("example.com", "https://example.com/"));
+        // Поддомены сами по себе не подходят: на них бывают чужие страницы.
+        assert!(!matches("https://example.com", "https://login.example.com/"));
+        assert!(!matches("https://example.com", "https://user-content.example.com/"));
         assert!(!matches("https://login.example.com", "https://example.com/"));
+        // Явное разрешение поддоменов.
+        assert!(matches("https://*.example.com", "https://login.example.com/"));
+        assert!(matches("https://*.example.com", "https://a.b.example.com/"));
+        assert!(matches("*.example.com", "https://example.com/"));
+        assert!(!matches("https://*.example.com", "https://notexample.com/"));
+        assert!(!matches("https://*.example.com", "http://login.example.com/"));
+        assert!(!matches("https://*.com", "https://example.com/"));
+        assert!(!matches("https://*", "https://example.com/"));
+        assert!(!matches("https://a.*.com", "https://a.example.com/"));
+        assert!(!matches("https://*.0.0.1", "https://10.0.0.1/"));
+        assert!(!matches("https://example.com", "https://*.example.com/"));
         // Похожие, но чужие домены.
         assert!(!matches("https://example.com", "https://example.com.evil.net/"));
         assert!(!matches("https://example.com", "https://notexample.com/"));
         assert!(!matches("https://example.com", "https://evil.net/?u=https://example.com"));
-        // Понижение до http запрещено.
+        // Понижение до http запрещено, запись без схемы считается https.
         assert!(!matches("https://example.com", "http://example.com/"));
+        assert!(!matches("example.com", "http://example.com/"));
+        assert!(matches("10.20.30.40:3000", "http://10.20.30.40:3000/"));
+        assert!(matches("localhost:8080", "http://localhost:8080/"));
         // Внутренние сервисы по http с портом: порт обязателен и точен.
         assert!(matches("http://10.20.30.40:3000", "http://10.20.30.40:3000/login"));
         assert!(!matches("http://10.20.30.40:3000", "http://10.20.30.40:5065/"));
@@ -145,6 +205,14 @@ mod tests {
         // Страница не http(s) не получает ничего.
         assert!(!matches("example.com", "chrome-extension://abc/"));
         assert!(!matches("", "https://example.com/"));
+    }
+
+    #[test]
+    fn exact_relation() {
+        assert!(matches_exactly("https://example.com", "https://www.example.com/"));
+        assert!(!matches_exactly("https://*.example.com", "https://login.example.com/"));
+        assert!(!matches_exactly("https://*.example.com", "https://example.com/"));
+        assert!(!matches_exactly("https://example.com", "https://login.example.com/"));
     }
 
     #[test]

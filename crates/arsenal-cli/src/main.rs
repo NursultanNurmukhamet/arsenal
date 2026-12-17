@@ -375,6 +375,7 @@ async fn export(format: &str, out: PathBuf) {
                 fail(2, "пароли не совпадают");
             }
             p["password"] = json!(first);
+            p["master_password"] = json!(ask("Мастер-пароль хранилища: "));
         }
         "csv" | "bitwarden_json" | "dotenv" | "ppk" => {
             eprintln!("Внимание: файл будет содержать секреты в открытом виде.");

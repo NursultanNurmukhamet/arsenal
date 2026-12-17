@@ -1,6 +1,11 @@
 //! Методы записей, групп, генерации и ключей.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    path::PathBuf,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use arsenal_core::{
     generate::{self, PasswordOptions},
@@ -13,6 +18,7 @@ use arsenal_core::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use ssh_key::PrivateKey;
+use subtle::ConstantTimeEq;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -276,11 +282,20 @@ impl App {
                 }
                 let mut g = self.lock();
                 let o = g.open()?;
+                // Проверка «тот же ли пароль» отвечает да или нет, поэтому ею можно перебирать пароль.
+                // Число проверок ограничено, а сравнивается только запись именно этого хоста.
+                if p.dry_run && !save_probe_allowed() {
+                    return Err(ApiError::denied("слишком много проверок пароля, подождите минуту"));
+                }
+                // Запись домена выше (`*.example.com`) страница поддомена не перезаписывает: создаётся новая.
                 let same = o.vault.entries().into_iter().find(|e| {
-                    !e.trashed && e.kind == Kind::Password && e.username == p.username && browser::matches(&e.url, &p.url)
+                    !e.trashed && e.kind == Kind::Password && e.username == p.username && browser::matches_exactly(&e.url, &p.url)
                 });
                 let (id, status) = match same {
-                    Some(e) if has(&e, "Password") && o.vault.secret(e.id, "Password")?.as_str() == p.password.as_str() => {
+                    Some(e)
+                        if has(&e, "Password")
+                            && bool::from(o.vault.secret(e.id, "Password")?.as_bytes().ct_eq(p.password.as_bytes())) =>
+                    {
                         return Ok(json!({ "id": e.id, "status": "same" }));
                     }
                     Some(e) if p.dry_run => return Ok(json!({ "id": e.id, "status": "updated", "title": e.title })),
@@ -696,6 +711,23 @@ pub(crate) fn key_patch(title: &str, key: &PrivateKey, pass: Option<Zeroizing<St
 }
 
 /// Секрет 2FA, введённый вручную, должен давать код. Импорт эту проверку не проходит намеренно.
+/// Сколько раз в минуту расширение может спросить, совпадает ли пароль с сохранённым.
+const SAVE_PROBES_PER_MINUTE: usize = 12;
+static SAVE_PROBES: Mutex<VecDeque<Instant>> = Mutex::new(VecDeque::new());
+
+fn save_probe_allowed() -> bool {
+    let mut q = SAVE_PROBES.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    while q.front().is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(60)) {
+        q.pop_front();
+    }
+    if q.len() >= SAVE_PROBES_PER_MINUTE {
+        return false;
+    }
+    q.push_back(now);
+    true
+}
+
 fn check_totp(p: &EntryPatch) -> Result<()> {
     match p.secrets.get(totp::FIELD).filter(|v| !v.trim().is_empty()) {
         Some(v) => Totp::parse(v).map(drop).map_err(|e| ApiError::invalid(format!("код 2FA: {}", e.0))),

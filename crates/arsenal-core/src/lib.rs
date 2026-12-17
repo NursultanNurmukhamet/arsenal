@@ -2,6 +2,7 @@
 pub mod agent;
 pub mod error;
 pub mod generate;
+pub mod header;
 pub mod ipc;
 pub mod model;
 pub mod sshkey;

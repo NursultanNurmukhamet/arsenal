@@ -68,7 +68,7 @@ export function ExportWizard({ ids, group: initialGroup, onClose }: { ids?: stri
     group: live.filter((e) => inGroup.has(e.group)).length,
   };
   const scopes = (["all", "marked", "found", "group"] as const).filter((s) => s === "all" || (s === "group" ? paths.length : counts[s]));
-  const ready = { encrypted: password !== "" && password === repeat, plain: master !== "" && agreed, open: true }[safety];
+  const ready = { encrypted: password !== "" && password === repeat && master !== "", plain: master !== "" && agreed, open: true }[safety];
 
   const run = async () => {
     setError("");
@@ -82,7 +82,7 @@ export function ExportWizard({ ids, group: initialGroup, onClose }: { ids?: stri
         path,
         scope: target,
         ...(safety === "encrypted" && { password }),
-        ...(safety === "plain" && { master_password: master, ...(keyfile && { master_keyfile: keyfile }) }),
+        ...(safety !== "open" && { master_password: master, ...(keyfile && { master_keyfile: keyfile }) }),
       });
       setPassword("");
       setRepeat("");
@@ -163,6 +163,10 @@ export function ExportWizard({ ids, group: initialGroup, onClose }: { ids?: stri
           <Field label={t("password.repeat")} error={repeat && repeat !== password ? t("password.mismatch") : undefined}>
             <PasswordInput value={repeat} onValue={setRepeat} />
           </Field>
+          <Field label={t("master_password")} hint={t("export.master_hint")}>
+            <PasswordInput value={master} onValue={setMaster} />
+          </Field>
+          <KeyfilePicker value={keyfile} onValue={setKeyfile} label={t("keyfile.if_used")} />
         </div>
       )}
       {!done && step === 1 && safety === "plain" && (

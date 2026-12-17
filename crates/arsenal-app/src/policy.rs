@@ -8,7 +8,7 @@ use std::{
 
 use base64::{
     Engine,
-    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
 };
 use chrono::{DateTime, Utc};
 use rand::Rng;
@@ -143,8 +143,14 @@ pub fn check_rule(rule: &str) -> Result<String> {
         return Err(ApiError::invalid(format!("правило должно начинаться с имени программы: {rule}")));
     }
     let name = program.rsplit('/').next().unwrap_or(program);
-    if RUNNERS.contains(&name) {
+    if is_runner(name) {
         return Err(ApiError::invalid(format!("{name} может запускать другие программы, его нельзя добавить в белый список")));
+    }
+    if CONTAINERS.contains(&base_name(name).as_str()) {
+        let sub = rule.split(' ').nth(1).unwrap_or("");
+        if !CONTAINER_READS.contains(&sub) {
+            return Err(ApiError::invalid(format!("{name} в белом списке только для просмотра: {}", CONTAINER_READS.join(", "))));
+        }
     }
     if words.any(|w| w != "*" && !w.chars().all(plain_char)) {
         return Err(ApiError::invalid("звёздочка заменяет ровно один аргумент целиком; спецсимволы запрещены"));
@@ -152,14 +158,256 @@ pub fn check_rule(rule: &str) -> Result<String> {
     Ok(rule)
 }
 
-/// Программы, через которые можно выполнить что угодно.
+/// Программы, через которые можно выполнить что угодно: оболочки, интерпретаторы, запуск от другого
+/// пользователя или в другом окружении, редакторы и просмотрщики с выходом в оболочку, сборщики и
+/// менеджеры пакетов (они выполняют сценарии). Имена без номера версии: `python3.11` это `python`.
 const RUNNERS: &[&str] = &[
-    "sh", "bash", "dash", "zsh", "ksh", "fish", "csh", "tcsh", "busybox", "sudo", "su", "doas", "env", "xargs", "find", "awk",
-    "gawk", "mawk", "sed", "perl", "python", "python2", "python3", "ruby", "node", "php", "lua", "nohup", "nice", "timeout",
-    "time", "watch", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "socat", "vi", "vim", "nano", "less", "more", "man", "tar",
-    "git", "make", "gdb", "strace", "screen", "tmux", "at", "batch", "crontab", "exec", "eval", "command", "setsid", "stdbuf",
-    "chroot", "unshare", "nsenter", "kubectl", "parallel", "expect", "openssl",
+    // оболочки
+    "sh",
+    "bash",
+    "dash",
+    "zsh",
+    "ksh",
+    "mksh",
+    "fish",
+    "csh",
+    "tcsh",
+    "ash",
+    "rbash",
+    "sash",
+    "busybox",
+    "toybox",
+    "pwsh",
+    "powershell",
+    // запуск другой программы
+    "sudo",
+    "sudoedit",
+    "su",
+    "doas",
+    "pkexec",
+    "runuser",
+    "sg",
+    "newgrp",
+    "env",
+    "xargs",
+    "find",
+    "nohup",
+    "nice",
+    "ionice",
+    "chrt",
+    "taskset",
+    "numactl",
+    "timeout",
+    "time",
+    "watch",
+    "exec",
+    "eval",
+    "command",
+    "setsid",
+    "stdbuf",
+    "chroot",
+    "unshare",
+    "nsenter",
+    "parallel",
+    "expect",
+    "flock",
+    "script",
+    "scriptreplay",
+    "setarch",
+    "linux32",
+    "linux64",
+    "i386",
+    "x86_64",
+    "capsh",
+    "cpulimit",
+    "softlimit",
+    "chpst",
+    "daemon",
+    "daemonize",
+    "start-stop-daemon",
+    "run-parts",
+    "entr",
+    "rlwrap",
+    "logsave",
+    "fakeroot",
+    "proot",
+    "bwrap",
+    "firejail",
+    "torsocks",
+    "torify",
+    "proxychains",
+    "dbus-run-session",
+    "systemd-run",
+    "systemd-nspawn",
+    "machinectl",
+    "at",
+    "batch",
+    "crontab",
+    "ssh-agent",
+    "sshpass",
+    "xterm",
+    // интерпретаторы и языки
+    "awk",
+    "gawk",
+    "mawk",
+    "nawk",
+    "sed",
+    "perl",
+    "python",
+    "pypy",
+    "ruby",
+    "irb",
+    "pry",
+    "node",
+    "nodejs",
+    "deno",
+    "bun",
+    "tsx",
+    "php",
+    "lua",
+    "luajit",
+    "tclsh",
+    "wish",
+    "java",
+    "jshell",
+    "jrunscript",
+    "groovy",
+    "scala",
+    "julia",
+    "octave",
+    "R",
+    "Rscript",
+    "ghci",
+    "runghc",
+    "guile",
+    "racket",
+    "erl",
+    "elixir",
+    "iex",
+    "osascript",
+    "bpftrace",
+    // сеть и удалённый запуск
+    "ssh",
+    "scp",
+    "sftp",
+    "rsync",
+    "nc",
+    "ncat",
+    "netcat",
+    "socat",
+    "telnet",
+    "ftp",
+    "tftp",
+    "nmap",
+    "tcpdump",
+    "openssl",
+    "kubectl",
+    "oc",
+    "helm",
+    "crictl",
+    "ctr",
+    "lxc",
+    "lxc-attach",
+    "lxc-execute",
+    "virsh",
+    "vagrant",
+    "ansible",
+    "ansible-playbook",
+    "salt",
+    "salt-call",
+    "puppet",
+    "chef-client",
+    "knife",
+    "terraform",
+    // редакторы и просмотрщики с выходом в оболочку
+    "vi",
+    "vim",
+    "nvim",
+    "view",
+    "ex",
+    "ed",
+    "nano",
+    "pico",
+    "emacs",
+    "less",
+    "more",
+    "most",
+    "pager",
+    "man",
+    "info",
+    // архивы, сборка, отладка
+    "tar",
+    "cpio",
+    "zip",
+    "git",
+    "make",
+    "cmake",
+    "ninja",
+    "gcc",
+    "cc",
+    "clang",
+    "go",
+    "cargo",
+    "rustc",
+    "gdb",
+    "gdbserver",
+    "lldb",
+    "strace",
+    "ltrace",
+    "valgrind",
+    "screen",
+    "tmux",
+    "byobu",
+    // менеджеры пакетов: установка выполняет сценарии
+    "apt",
+    "apt-get",
+    "aptitude",
+    "dpkg",
+    "rpm",
+    "yum",
+    "dnf",
+    "zypper",
+    "pacman",
+    "apk",
+    "snap",
+    "flatpak",
+    "pip",
+    "pipx",
+    "easy_install",
+    "npm",
+    "npx",
+    "yarn",
+    "pnpm",
+    "gem",
+    "bundle",
+    "rake",
+    "composer",
+    "brew",
+    // клиенты баз данных: у каждого есть запуск команды оболочки
+    "mysql",
+    "mariadb",
+    "psql",
+    "sqlite",
+    "redis-cli",
+    "mongo",
+    "mongosh",
 ];
+
+/// Средства контейнеров: смотреть можно, запускать и менять нельзя (`exec`, `run`, `cp`, `build`).
+const CONTAINERS: &[&str] = &["docker", "podman", "nerdctl"];
+const CONTAINER_READS: &[&str] =
+    &["ps", "images", "logs", "inspect", "stats", "top", "version", "info", "port", "diff", "history"];
+
+/// Имя программы без номера версии: `python3.11`, `ruby3.2`, `gcc-12`, `pip3`, `sqlite3`.
+fn base_name(name: &str) -> String {
+    let cut = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let cut = cut.strip_suffix('-').unwrap_or(cut);
+    if cut.is_empty() { name.to_owned() } else { cut.to_owned() }
+}
+
+fn is_runner(name: &str) -> bool {
+    RUNNERS.contains(&name) || RUNNERS.contains(&base_name(name).as_str())
+}
 
 fn plain_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | ':' | '=' | '@' | ',' | '%' | '+' | '-')
@@ -172,6 +420,7 @@ pub fn whitelisted(rules: &[String], command: &str) -> bool {
     }
     let words: Vec<&str> = command.split(' ').filter(|w| !w.is_empty()).collect();
     !words.is_empty()
+        // Сохранённые правила проверяются заново: список запрещённых программ мог пополниться.
         && rules.iter().filter(|r| check_rule(r).is_ok()).any(|r| {
             let rule: Vec<&str> = r.split(' ').collect();
             rule.len() == words.len()
@@ -215,7 +464,12 @@ static ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
 
 pub const MASK: &str = "[скрыто]";
 
-/// Заменяет известные секреты хранилища (также в base64 и URL-кодировке), приватные ключи и присваивания паролей.
+/// Заменяет известные секреты хранилища, приватные ключи и присваивания паролей. Секрет узнаётся и в
+/// кодировках: base64 (в том числе внутри более длинной строки, со сдвигом на 1 и 2 байта), hex,
+/// URL-кодирование, строка JSON.
+///
+/// Это защита от случайной утечки, а не от агента, который намеренно преобразует секрет: вывод можно
+/// закодировать способом, которого здесь нет. Поэтому команды вне белого списка подтверждает владелец.
 pub fn mask(text: &str, secrets: &[Zeroizing<String>]) -> String {
     let mut needles: Vec<Zeroizing<String>> = vec![];
     for s in secrets {
@@ -225,7 +479,12 @@ pub fn mask(text: &str, secrets: &[Zeroizing<String>]) -> String {
             needles.push(Zeroizing::new(p.to_owned()));
             if p.len() >= 8 {
                 needles.push(Zeroizing::new(STANDARD.encode(p)));
+                needles.push(Zeroizing::new(URL_SAFE.encode(p)));
                 needles.push(Zeroizing::new(URL_SAFE_NO_PAD.encode(p)));
+                needles.extend(shifted_base64(p.as_bytes()));
+                let hex: String = p.bytes().map(|b| format!("{b:02x}")).collect();
+                needles.push(Zeroizing::new(hex.to_ascii_uppercase()));
+                needles.push(Zeroizing::new(hex));
                 needles.push(Zeroizing::new(percent(p)));
                 needles.push(Zeroizing::new(serde_json::to_string(p).unwrap_or_default().trim_matches('"').to_owned()));
             }
@@ -243,6 +502,36 @@ pub fn mask(text: &str, secrets: &[Zeroizing<String>]) -> String {
     }
     let out = PEM.replace_all(&out, MASK);
     ASSIGN.replace_all(&out, format!("${{1}}${{2}}{MASK}")).into_owned()
+}
+
+/// Секрет внутри более длинной строки base64 (`логин:секрет`, JSON, файл). Его байты могут начаться с
+/// любой из трёх позиций группы, поэтому берутся все три сдвига; крайние символы, которые зависят от
+/// соседних байтов, отбрасываются.
+fn shifted_base64(secret: &[u8]) -> Vec<Zeroizing<String>> {
+    let mut out = vec![];
+    for shift in 0..3usize {
+        let mut padded = Zeroizing::new(vec![0u8; shift]);
+        padded.extend_from_slice(secret);
+        // Сколько первых символов зависит от байтов перед секретом и есть ли такой символ в конце.
+        let skip = [0, 2, 3][shift];
+        let drop = usize::from(padded.len() % 3 != 0);
+        for engine in [&STANDARD_NO_PAD, &URL_SAFE_NO_PAD] {
+            let text = Zeroizing::new(engine.encode(padded.as_slice()));
+            if let Some(core) = text.get(skip..text.len() - drop)
+                && core.len() >= 8
+            {
+                out.push(Zeroizing::new(core.to_owned()));
+            }
+        }
+    }
+    out
+}
+
+/// Запас чтения сверх предела вывода: самый длинный вид самого длинного секрета (URL-кодирование
+/// утраивает длину). Секрет на границе обрезки тогда попадает в текст целиком и маскируется.
+pub fn mask_margin(secrets: &[Zeroizing<String>]) -> usize {
+    let longest = secrets.iter().map(|s| s.len()).max().unwrap_or(0);
+    (longest.saturating_mul(3) + 64).clamp(256, 256 * 1024)
 }
 
 fn percent(s: &str) -> String {
@@ -329,9 +618,48 @@ mod tests {
 
     #[test]
     fn runners_cannot_be_whitelisted() {
-        for r in ["bash *", "/bin/sh -c *", "sudo uptime", "find *", "env *", "A=1 ls", "* x", "ls;id", "ls $X", ""] {
+        for r in [
+            "bash *",
+            "/bin/sh -c *",
+            "sudo uptime",
+            "find *",
+            "env *",
+            "A=1 ls",
+            "* x",
+            "ls;id",
+            "ls $X",
+            "",
+            "python3.11 *",
+            "/usr/bin/python3 x.py",
+            "ruby3.2 x",
+            "lua5.4 x",
+            "gcc-12 x.c",
+            "pip3 install x",
+            "sqlite3 db",
+            "systemd-run uptime",
+            "docker exec * *",
+            "docker run alpine",
+            "docker *",
+            "podman cp a b",
+            "pkexec uptime",
+            "runuser -u root uptime",
+            "apt install x",
+        ] {
             assert!(check_rule(r).is_err(), "{r}");
             assert!(!whitelisted(&[r.to_owned()], "bash x"));
+        }
+    }
+
+    #[test]
+    fn containers_are_read_only() {
+        for r in ["docker ps", "docker logs *", "podman inspect *", "/usr/bin/docker stats"] {
+            assert!(check_rule(r).is_ok(), "{r}");
+        }
+        assert!(whitelisted(&["docker logs *".to_owned()], "docker logs web"));
+        assert!(!whitelisted(&["docker exec * *".to_owned()], "docker exec web sh"));
+        // Утилиты с цифрой в имени правилами остаются.
+        for r in ["sha256sum *", "ip -4 addr", "df -h", "md5sum *"] {
+            assert!(check_rule(r).is_ok(), "{r}");
         }
     }
 
@@ -369,6 +697,16 @@ mod tests {
             assert!(!m.contains(leak), "{leak}: {m}");
         }
         assert!(m.contains(" ab "));
+        // Секрет внутри более длинной строки base64, при любом сдвиге, и в hex.
+        for prefix in ["", "u", "us", "user:", "{\"p\":\""] {
+            let line = STANDARD.encode(format!("{prefix}hunter2!pass and tail"));
+            let m = mask(&format!("Authorization: Basic {line}"), &secrets);
+            assert!(m.contains(MASK), "{prefix:?}: {m}");
+            let full = STANDARD.encode("hunter2!pass");
+            assert!(!m.contains(&full[4..12]), "{prefix:?}: {m}");
+        }
+        assert_eq!(mask("x 68756e746572322170617373 y", &secrets), format!("x {MASK} y"));
+        assert_eq!(mask("68756E746572322170617373", &secrets), MASK);
         let pem = "x -----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY----- y";
         assert_eq!(mask(pem, &[]), format!("x {MASK} y"));
         assert_eq!(mask("-----BEGIN RSA PRIVATE KEY-----\nAAAA обрыв", &[]), MASK);

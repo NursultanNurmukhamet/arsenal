@@ -90,6 +90,26 @@ const PASSIVE: &[&str] = &[
 pub(crate) struct State {
     pub policy: Policy,
     pub usage: HashMap<Uuid, (u64, DateTime<Utc>)>,
+    /// Растёт при каждом изменении агентов и белого списка. По нему виден откат файла состояния.
+    pub policy_version: u64,
+}
+
+/// Что закреплено в самом хранилище для этого устройства: версия правил агентов и голова журнала.
+/// Файлы `state.bin` и `audit.db` лежат рядом и зашифрованы, но их можно заменить старой копией
+/// или удалить. Якорь внутри KDBX показывает, что они старее, чем должны быть.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Anchor {
+    policy: u64,
+    audit_seq: i64,
+    audit_hash: String,
+}
+
+/// Имя поля в общих данных KDBX. Якорь свой у каждого устройства: журнал и состояние не синхронизируются.
+const ANCHOR: &str = "Arsenal.Anchor.";
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub(crate) struct Open {
@@ -98,11 +118,86 @@ pub(crate) struct Open {
     pub state: State,
     sealer: Sealer,
     state_path: PathBuf,
+    device: Uuid,
 }
 
 impl Open {
     pub fn save_state(&self) -> Result<()> {
         self.sealer.write_json(&self.state_path, b"state", &self.state)
+    }
+
+    /// Сохраняет изменение агентов или белого списка и закрепляет новую версию в хранилище.
+    pub fn save_policy(&mut self) -> Result<()> {
+        self.state.policy_version += 1;
+        self.save_state()?;
+        // Без якоря откат этого изменения просто не будет замечен; само изменение уже сохранено.
+        let _ = self.anchor_now();
+        Ok(())
+    }
+
+    /// Записывает якорь в базу в памяти. На диск он попадёт со следующим сохранением хранилища.
+    fn set_anchor(&mut self) -> Result<()> {
+        use arsenal_core::keepass::db::{CustomDataItem, CustomDataValue, Times};
+        let (seq, hash) = self.audit.head();
+        let anchor = Anchor { policy: self.state.policy_version, audit_seq: seq, audit_hash: hex(&hash) };
+        let item = CustomDataItem {
+            value: Some(CustomDataValue::String(serde_json::to_string(&anchor)?)),
+            last_modification_time: Some(Times::now()),
+        };
+        self.vault.database_mut().meta.custom_data.insert(format!("{ANCHOR}{}", self.device), item);
+        Ok(())
+    }
+
+    /// Закрепляет текущую голову журнала и версию правил: при блокировке и после изменения правил.
+    pub fn anchor_now(&mut self) -> Result<()> {
+        self.set_anchor()?;
+        Ok(self.vault.save()?)
+    }
+
+    /// Сверяет состояние и журнал с якорем. Возвращает описания расхождений для журнала и уведомления.
+    fn check_anchor(&mut self) -> Result<Vec<(&'static str, String)>> {
+        use arsenal_core::keepass::db::CustomDataValue;
+        let name = format!("{ANCHOR}{}", self.device);
+        let data = &self.vault.database().meta.custom_data;
+        let anchor: Option<Anchor> = match data.get(&name).and_then(|i| i.value.as_ref()) {
+            Some(CustomDataValue::String(s)) => serde_json::from_str(s).ok(),
+            _ => None,
+        };
+        let others = data.keys().any(|k| k.starts_with(ANCHOR) && *k != name);
+        let mut found = vec![];
+        let Some(anchor) = anchor else {
+            if others {
+                found.push(("new_device", "хранилище впервые открыто на этом устройстве: журнал начат заново".to_owned()));
+            }
+            return Ok(found);
+        };
+        if self.state.policy_version < anchor.policy {
+            // Старая копия состояния вернула бы отозванные токены и удалённые правила.
+            self.state.policy.agents.iter_mut().for_each(|a| a.revoked = true);
+            self.state.policy.whitelist = Policy::default().whitelist;
+            self.state.policy_version = anchor.policy;
+            self.save_state()?;
+            found.push((
+                "state_rollback",
+                "файл состояния старее хранилища: все агенты ИИ отозваны, белый список сброшен".to_owned(),
+            ));
+        }
+        let mut hash = [0u8; 32];
+        let known = anchor.audit_hash.len() == 64
+            && hash.iter_mut().enumerate().all(|(i, b)| {
+                u8::from_str_radix(anchor.audit_hash.get(i * 2..i * 2 + 2).unwrap_or("zz"), 16).map(|v| *b = v).is_ok()
+            });
+        if !known || !self.audit.contains(anchor.audit_seq, &hash)? {
+            self.audit.mark_gap();
+            found.push((
+                "audit_gap",
+                format!(
+                    "в журнале нет строки {}, которая была при последнем сохранении: журнал усечён или заменён",
+                    anchor.audit_seq
+                ),
+            ));
+        }
+        Ok(found)
     }
 
     pub fn touch(&mut self, id: Uuid) {
@@ -116,6 +211,7 @@ impl Open {
     pub fn mutate<T>(&mut self, f: impl FnOnce(&mut Vault) -> Result<T>) -> Result<T> {
         let before = self.vault.database().clone();
         let result = f(&mut self.vault).and_then(|r| {
+            self.set_anchor()?;
             self.vault.save()?;
             Ok(r)
         });
@@ -352,8 +448,13 @@ impl App {
         g.transfers = Transfers::default();
         if let Some(mut open) = g.open.take() {
             let _ = open.audit.append(event(Caller::Ui, "lock", reason));
+            // Голова журнала закрепляется в хранилище: усечение записей этого сеанса будет видно.
+            // Файл могла изменить синхронизация: тогда якорь остаётся прежним.
+            let _ = open.anchor_now();
         }
         drop(g);
+        // В буфере обмена мог остаться скопированный секрет.
+        self.host.clear_clipboard();
         self.emit("status");
     }
 
@@ -458,7 +559,16 @@ impl App {
         g.last_activity = (Instant::now(), Utc::now());
         g.last_backup_check = None;
         g.store.remember(path)?;
-        g.open = Some(Open { vault, audit, state, sealer, state_path });
+        let device = self.device_id()?;
+        g.open = Some(Open { vault, audit, state, sealer, state_path, device });
+        // Откат или удаление файла состояния и журнала: сверка с якорем в самом хранилище.
+        let problems = match g.open()?.check_anchor() {
+            Ok(p) => p,
+            Err(e) => {
+                g.open = None;
+                return Err(e);
+            }
+        };
         // Аварийный стоп действует на все хранилища, а токены видны только в открытом. Поэтому отметка
         // не удаляется: в каждом хранилище отзываются агенты, созданные до неё.
         if let Ok(text) = std::fs::read_to_string(self.stop_marker()) {
@@ -469,10 +579,14 @@ impl App {
                 a.revoked = true;
                 changed = true;
             }
-            if changed && let Err(e) = o.save_state() {
+            if changed && let Err(e) = o.save_policy() {
                 g.open = None;
                 return Err(e);
             }
+        }
+        for (action, text) in &problems {
+            self.log(&mut g, event(Caller::Ui, action, text.clone()))?;
+            self.host.notify("Arsenal", &format!("Внимание: {text}."));
         }
         let note =
             if failed > 0 { format!("неудачных попыток перед этим: {failed}") } else { String::new() };
@@ -495,6 +609,17 @@ impl App {
         }
         self.emit("status");
         Ok(())
+    }
+
+    /// Случайный идентификатор этой установки: по нему в хранилище различаются якоря разных устройств.
+    fn device_id(&self) -> Result<Uuid> {
+        let path = self.dir.join("device-id");
+        if let Some(id) = std::fs::read_to_string(&path).ok().and_then(|t| t.trim().parse().ok()) {
+            return Ok(id);
+        }
+        let id = Uuid::new_v4();
+        write_file_atomic(&path, id.to_string().as_bytes())?;
+        Ok(id)
     }
 
     pub(crate) fn stop_marker(&self) -> PathBuf {
@@ -527,6 +652,9 @@ impl App {
         }
         if caller == Caller::Browser && !BROWSER_METHODS.contains(&method) {
             return Err(ApiError::denied("метод недоступен расширению браузера"));
+        }
+        if caller == Caller::Cli {
+            self.cli_gate(method, &params).await?;
         }
         if caller == Caller::Ui && !PASSIVE.contains(&method) {
             self.active();
@@ -902,11 +1030,10 @@ pub(crate) fn resolve(vault: &Vault, r: &Ref) -> Result<EntryView> {
         return Ok(vault.entry(id)?);
     }
     let name = r.name.as_deref().or(r.id.as_deref()).ok_or_else(|| ApiError::invalid("нужно имя или id записи"))?;
+    // Названия, отличающиеся только регистром, считаются одинаковыми: иначе импортированная запись
+    // `postgres-prod` молча перекрыла бы `Postgres-Prod` в сценариях Ansible.
     let mut found: Vec<EntryView> =
         vault.entries().into_iter().filter(|e| !e.trashed && e.title.to_lowercase() == name.to_lowercase()).collect();
-    if found.iter().any(|e| e.title == name) {
-        found.retain(|e| e.title == name);
-    }
     match found.len() {
         0 => Err(ApiError::not_found()),
         1 => Ok(found.remove(0)),

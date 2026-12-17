@@ -1,6 +1,10 @@
 // Скрипт страницы: находит поля входа, показывает список записей Arsenal и предлагает сохранить новый
 // пароль. Интерфейс в закрытом Shadow DOM, чтобы стили и скрипты сайта его не трогали. Пароли
 // приходят только по клику пользователя и сразу уходят в поле, нигде не оседая.
+//
+// Скрипт сайта может создать любое событие сам (dispatchEvent). Поэтому всё, что ведёт к выдаче
+// пароля или к запросу в Arsenal, принимает только события с isTrusted: их создал браузер в ответ
+// на настоящее действие человека.
 
 (() => {
   if (window.__arsenal) return;
@@ -178,7 +182,8 @@
       const text = ERRORS[list.error.code] ?? list.error.message ?? "Ошибка";
       const open = list.error.code === "locked" ? `<div class="actions"><button class="btn primary" data-show>Открыть Arsenal</button></div>` : "";
       panel.innerHTML = `<div class="head">${LOGO}Arsenal</div><div class="note muted">${esc(text)}</div>${open}`;
-      panel.querySelector("[data-show]")?.addEventListener("click", () => {
+      panel.querySelector("[data-show]")?.addEventListener("click", (ev) => {
+        if (!ev.isTrusted) return;
         send({ type: "show" });
         closePanel();
       });
@@ -198,7 +203,9 @@
           .join("");
       panel.querySelectorAll(".row").forEach((row) => {
         row.addEventListener("mousedown", (ev) => ev.preventDefault()); // не забирать фокус у поля
-        row.addEventListener("click", () => fill(list[Number(row.dataset.i)]));
+        row.addEventListener("click", (ev) => {
+          if (ev.isTrusted) fill(list[Number(row.dataset.i)]);
+        });
       });
     }
     placePanel(anchor);
@@ -229,9 +236,11 @@
     if (pass && password) setValue(pass, password);
     (pass ?? user)?.focus();
     // Двухшаговый вход (сначала логин, потом пароль): запомним выбор до появления поля пароля.
-    if (!pass && password) chosen = entry;
+    // Выбор сделан настоящим действием человека и живёт недолго.
+    if (!pass && password) chosen = { entry, until: Date.now() + CHOSEN_MS };
   }
 
+  const CHOSEN_MS = 120_000;
   let chosen = null;
 
   // ---------- предложение сохранить ----------
@@ -244,7 +253,8 @@
       const el = document.createElement("button");
       el.className = `btn ${b.primary ? "primary" : "ghost"}`;
       el.textContent = b.label;
-      el.addEventListener("click", () => {
+      el.addEventListener("click", (ev) => {
+        if (!ev.isTrusted) return;
         toast.style.display = "none";
         b.run?.();
       });
@@ -302,7 +312,7 @@
   document.addEventListener(
     "keydown",
     (ev) => {
-      if (ev.key === "Enter" && isPassword(ev.target)) captured(passwordsNear(ev.target).at(-1) ?? ev.target);
+      if (ev.isTrusted && ev.key === "Enter" && isPassword(ev.target)) captured(passwordsNear(ev.target).at(-1) ?? ev.target);
     },
     true,
   );
@@ -310,7 +320,7 @@
     "click",
     (ev) => {
       const button = ev.target instanceof Element ? ev.target.closest("button, input[type=submit], [role=button]") : null;
-      if (!button || host.contains(ev.target)) return;
+      if (!ev.isTrusted || !button || host.contains(ev.target)) return;
       const list = passwordsNear(button);
       if (list.length) captured(list.at(-1));
     },
@@ -330,9 +340,9 @@
       attach();
       placeBadge();
       if (isPassword(el) && chosen) {
-        const entry = chosen;
+        const { entry, until } = chosen;
         chosen = null;
-        fill(entry);
+        if (Date.now() < until) fill(entry);
       }
     },
     true,
@@ -350,7 +360,8 @@
   document.addEventListener(
     "keydown",
     (ev) => {
-      if (ev.target !== field) return;
+      // Сайт не должен открыть список и «нажать» Enter за человека.
+      if (!ev.isTrusted || ev.target !== field) return;
       const open = panel.style.display === "block";
       if (ev.key === "ArrowDown" && ev.altKey) {
         ev.preventDefault();
@@ -371,8 +382,8 @@
   );
 
   badge.addEventListener("mousedown", (ev) => ev.preventDefault());
-  badge.addEventListener("click", () => {
-    if (!field) return;
+  badge.addEventListener("click", (ev) => {
+    if (!ev.isTrusted || !field) return;
     if (panel.style.display === "block") closePanel();
     else openPanel(field);
   });

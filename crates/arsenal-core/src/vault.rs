@@ -135,6 +135,20 @@ fn acquire_lock(path: &Path) -> Result<File> {
     }
 }
 
+fn check_header(bytes: &[u8]) -> Result<()> {
+    use crate::header::{HeaderError, VAULT, check};
+    check(bytes, &VAULT).map_err(|e| {
+        Error::Format(
+            match e {
+                HeaderError::Bad => "заголовок файла",
+                HeaderError::Heavy => "слишком тяжёлые параметры шифрования",
+                HeaderError::Version => "версия формата",
+            }
+            .into(),
+        )
+    })
+}
+
 fn map_open(e: DatabaseOpenError) -> Error {
     match e {
         DatabaseOpenError::Key(_) => Error::WrongKey,
@@ -173,6 +187,8 @@ impl Vault {
         let key = build_key(password, keyfile)?;
         let bytes = fs::read(path)?;
         let lock = acquire_lock(path)?;
+        // Файл мог прийти из синхронизации: параметры KDF проверяются до того, как под них выделится память.
+        check_header(&bytes)?;
         let mut db = Database::parse(&bytes, key.clone()).map_err(map_open)?;
         match db.config.version {
             // Старый формат записывать нельзя. Файл на диске не меняется до первого сохранения,

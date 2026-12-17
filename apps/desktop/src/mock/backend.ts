@@ -67,7 +67,7 @@ export class MockBackend implements Backend {
   private audit: AuditEvent[] = [];
   private loaded: LoadedKey[] = [];
   private conflicts: Conflict[] = [];
-  private settings: Settings = { ...DEFAULT_SETTINGS, mcp_enabled: true, terminal: "wt" };
+  private settings: Settings = { ...DEFAULT_SETTINGS, mcp_enabled: true, terminal: "wt", confirm_key_use: false };
   private whitelist = ["uptime", "df -h", "free -m", "docker ps", "systemctl status *", "journalctl -u * -n *"];
   private locksAt = 0;
   private kdf = { memory_mib: 128, iterations: 4, parallelism: 4 };

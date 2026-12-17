@@ -1,13 +1,18 @@
 # Сборка установщиков Linux. Старая Ubuntu нужна ради совместимости: glibc 2.35 подходит и более новым системам.
-FROM ubuntu:22.04
+# Образ, Node и rustup закреплены по хешам: сборка не зависит от того, что сейчас лежит по тегу или адресу.
+FROM ubuntu:22.04@sha256:5ec03bb3441e8b0bf3b4f9cd4629a1ae763010dc3035bb8da3ae6cf026486401
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential ca-certificates curl file git pkg-config rpm xdg-utils desktop-file-utils \
       libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev \
  && rm -rf /var/lib/apt/lists/*
-RUN curl -fsSL https://nodejs.org/dist/v24.11.1/node-v24.11.1-linux-x64.tar.gz | tar xz -C /usr/local --strip-components=1 \
- && npm install -g pnpm@10
+RUN curl -fsSLo /tmp/node.tar.gz https://nodejs.org/dist/v24.11.1/node-v24.11.1-linux-x64.tar.gz \
+ && echo "58a5ff5cc8f2200e458bea22e329d5c1994aa1b111d499ca46ec2411d58239ca  /tmp/node.tar.gz" | sha256sum -c - \
+ && tar xzf /tmp/node.tar.gz -C /usr/local --strip-components=1 && rm /tmp/node.tar.gz \
+ && npm install -g pnpm@10.34.10
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
-RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+RUN curl -fsSLo /tmp/rustup-init https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init \
+ && echo "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13  /tmp/rustup-init" | sha256sum -c - \
+ && chmod +x /tmp/rustup-init && /tmp/rustup-init -y --profile minimal --default-toolchain stable && rm /tmp/rustup-init
 # AppImage собирается без FUSE.
 ENV APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1

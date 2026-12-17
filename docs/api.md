@@ -145,7 +145,7 @@ interface Status {
 | `import.preview` | `{source, path?, password?, mapping?}` | `ImportPreview` |
 | `import.apply` | `{token, rows: {index, action: 'add' \| 'skip' \| 'merge' \| 'copy'}[]}` | `{added, merged, skipped, errors: string[], undo: string}` |
 | `import.undo` | `{undo}` | `{removed, kept}`: `kept` — записи, изменённые после импорта, они остались как есть |
-| `export.run` | `{format, path, scope: {all?: true, group?: string, ids?: string[]}, password?, master_password?, master_keyfile?}` `master_*` обязательны для открытых форматов | `{path, count}` |
+| `export.run` | `{format, path, scope: {all?: true, group?: string, ids?: string[]}, password?, master_password?, master_keyfile?}` `master_*` обязательны для всех форматов с секретами, в том числе зашифрованных | `{path, count}` |
 
 `source`: `kdbx`, `keepass_xml`, `keepass_csv`, `bitwarden_json`, `bitwarden_csv`, `onepassword_1pux`, `onepassword_csv`,
 `lastpass_csv`, `browser_csv`, `ssh_dir`, `known_hosts`, `ansible`, `putty`, `dotenv`, `csv`, `json`, `auto`.
@@ -191,7 +191,7 @@ interface AgentView {
 // Разрешения записи для агентов (атрибуты, сроки в RFC 3339):
 //   ai_auth_until, ai_auth: 'bearer' | 'basic' | 'header', ai_auth_header, ai_auth_field
 //   ai_totp_until
-//   ai_secret_until, ai_secret_fields: 'pin,token' (без атрибута разрешены все поля, как до версии с выбором)
+//   ai_secret_until, ai_secret_fields: 'pin,token' (без атрибута не выдаётся ни одно поле)
 //   ai_sign_until, ai_sign_namespace
 interface Approval {
   id: string; agent: string | null; agent_name: string; entry: string | null; entry_title: string; env: string
@@ -271,8 +271,9 @@ arsenal --quick-search
 Отдельный канал `browser` (рядом с каналом CLI, те же кадры), к нему подключается посредник
 `arsenal-browser-host`, которого запускает браузер. Запросы с этого канала выполняются от имени `browser`,
 и разрешены только методы ниже: остальные отвечают `denied`. `url` здесь адрес страницы, который фон
-расширения берёт у браузера. Совпадение с адресом записи проверяет ядро: тот же хост или поддомен, `https`
-записи не отдаётся `http` странице, порт совпадает, IP только точно.
+расширения берёт у браузера. Совпадение с адресом записи проверяет ядро: тот же хост (`www.` не различается),
+поддомены только для записи вида `*.example.com`, `https` записи и записи без схемы не отдаются `http` странице
+(кроме IP-адресов и `localhost` без схемы), порт совпадает, IP только точно.
 
 | Метод | Параметры | Ответ |
 |---|---|---|

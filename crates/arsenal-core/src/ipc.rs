@@ -174,10 +174,23 @@ mod imp {
     pub fn endpoint(name: &str) -> io::Result<String> {
         let dir = match std::env::var_os("XDG_RUNTIME_DIR") {
             Some(d) if !d.is_empty() => PathBuf::from(d).join("arsenal"),
-            // Путь короткий: длина имени Unix-сокета ограничена ~104 байтами на macOS.
-            _ => PathBuf::from(format!("/tmp/arsenal-{}", uid())),
+            _ => private_tmp().unwrap_or_else(|| PathBuf::from(format!("/tmp/arsenal-{}", uid()))),
         };
         Ok(dir.join(format!("{name}.sock")).to_string_lossy().into_owned())
+    }
+
+    /// На macOS у каждого пользователя своя временная папка (`/var/folders/…/T/`), закрытая для остальных.
+    /// В общей `/tmp` папку `arsenal-<uid>` мог бы заранее занять другой пользователь, и приложение
+    /// не запустилось бы. Путь должен остаться коротким: имя Unix-сокета ограничено ~104 байтами.
+    fn private_tmp() -> Option<PathBuf> {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        let dir = PathBuf::from(std::env::var_os("TMPDIR").filter(|d| !d.is_empty())?);
+        let meta = fs::symlink_metadata(&dir).ok()?;
+        let private = meta.is_dir() && meta.uid() == uid() && meta.mode() & 0o077 == 0;
+        let dir = dir.join("arsenal");
+        (private && dir.as_os_str().len() <= 70).then_some(dir)
     }
 
     /// Папку в /tmp мог заранее создать другой пользователь.

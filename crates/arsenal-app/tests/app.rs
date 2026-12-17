@@ -50,6 +50,76 @@ async fn cli_is_limited() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn cli_secrets_need_confirmation() {
+    let f = Fixture::new().await;
+    f.add("token", "gitlab", json!({}), json!({ "value": "glpat-12345" })).await;
+    f.ok("settings.set", json!({ "cli_access": "ask" })).await;
+    let read = || f.app.call(Caller::Cli, "entries.secret", json!({ "name": "gitlab", "field": "value" }));
+    let f = &f;
+    let answer = |decision: &'static str| async move {
+        loop {
+            let list = f.ok("agents.approvals", Value::Null).await;
+            if let Some(a) = list.as_array().unwrap().first() {
+                assert_eq!((a["operation"].as_str(), a["allow_session"].as_bool()), (Some("cli_access"), Some(true)));
+                assert!(a["detail"].as_str().unwrap().contains("gitlab"));
+                f.ok("agents.decide", json!({ "id": a["id"], "decision": decision })).await;
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    // Названия записей видны без вопроса, секрет только после ответа владельца.
+    assert!(f.app.call(Caller::Cli, "entries.list", Value::Null).await.is_ok());
+    assert_eq!(tokio::join!(read(), answer("deny")).0.unwrap_err().code, "denied");
+    assert_eq!(tokio::join!(read(), answer("once")).0.unwrap()["value"], "glpat-12345");
+    assert_eq!(tokio::join!(read(), answer("session")).0.unwrap()["value"], "glpat-12345");
+    // До блокировки больше не спрашивает.
+    assert_eq!(read().await.unwrap()["value"], "glpat-12345");
+    f.ok("vault.lock", Value::Null).await;
+    f.ok("vault.unlock", json!({ "path": f.vault(), "password": MASTER })).await;
+    assert_eq!(tokio::join!(read(), answer("deny")).0.unwrap_err().code, "denied");
+    let log = f.ok("audit.list", json!({ "limit": 100 })).await.to_string();
+    assert!(log.contains("cli_access"), "{log}");
+
+    // Выключенный канал отдаёт только состояние.
+    f.ok("settings.set", json!({ "cli_access": "off" })).await;
+    assert_eq!(f.app.call(Caller::Cli, "entries.list", Value::Null).await.unwrap_err().code, "denied");
+    assert_eq!(read().await.unwrap_err().code, "denied");
+    assert!(f.app.call(Caller::Cli, "status", Value::Null).await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn truncated_log_and_rolled_back_state_are_noticed() {
+    let f = Fixture::new().await;
+    let id = f.add("token", "gitlab", json!({}), json!({ "value": "glpat-12345" })).await;
+    f.agent(json!({ "ids": [id] }), &["list"], false).await;
+    f.ok("entries.secret", json!({ "name": "gitlab", "field": "value" })).await;
+    f.ok("vault.lock", Value::Null).await;
+    f.ok("vault.unlock", json!({ "path": f.vault(), "password": MASTER })).await;
+    assert_eq!(f.ok("audit.verify", Value::Null).await["ok"], true, "обычная блокировка расхождений не даёт");
+    assert_eq!(f.ok("agents.list", Value::Null).await.as_array().unwrap().len(), 1);
+    f.ok("vault.lock", Value::Null).await;
+
+    // Вор стирает следы: хвост журнала и файл состояния с отозванными токенами.
+    let vaults = f.dir.path().join("data/vaults");
+    let dir = std::fs::read_dir(&vaults).unwrap().next().unwrap().unwrap().path();
+    let db = rusqlite::Connection::open(dir.join("audit.db")).unwrap();
+    let before: i64 = db.query_row("SELECT COUNT(*) FROM log", [], |r| r.get(0)).unwrap();
+    assert!(before > 4);
+    db.execute("DELETE FROM log WHERE seq > 3", []).unwrap();
+    drop(db);
+    std::fs::remove_file(dir.join("state.bin")).unwrap();
+
+    f.ok("vault.unlock", json!({ "path": f.vault(), "password": MASTER })).await;
+    let check = f.ok("audit.verify", Value::Null).await;
+    assert_eq!(check["ok"], false, "{check}");
+    let log = f.ok("audit.list", json!({ "limit": 100 })).await.to_string();
+    assert!(log.contains("audit_gap") && log.contains("state_rollback"), "{log}");
+    // Цепочка без якоря по-прежнему сходится: именно поэтому нужен якорь.
+    assert!(f.ok("agents.list", Value::Null).await.as_array().unwrap().iter().all(|a| a["revoked"] == true));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn service_channel() {
     let f = Fixture::new().await;
     f.add("token", "gitlab", json!({}), json!({ "value": "glpat-12345" })).await;
@@ -101,7 +171,13 @@ async fn import_undo_export() {
     assert!(again["rows"][0]["duplicate_of"].is_string(), "повторный импорт видит дубли: {again}");
 
     let out = f.dir.path().join("out.kdbx");
-    f.ok("export.run", json!({ "format": "kdbx", "path": out, "scope": { "all": true }, "password": "export pass 1" })).await;
+    // Экспорт под паролем вызывающего тоже требует мастер-пароль: иначе хранилище выгружается без него.
+    let kdbx = json!({ "format": "kdbx", "path": out, "scope": { "all": true }, "password": "export pass 1" });
+    assert_eq!(f.err("export.run", kdbx.clone()).await, "wrong_key");
+    assert!(!out.exists());
+    let mut kdbx = kdbx;
+    kdbx["master_password"] = json!(MASTER);
+    f.ok("export.run", kdbx).await;
     assert_eq!(f.ok("backup.verify", json!({ "path": out, "password": "export pass 1" })).await["entries"], 2);
     let open = f.dir.path().join("out.csv");
     assert_eq!(f.err("export.run", json!({ "format": "csv", "path": open, "scope": { "all": true } })).await, "wrong_key");
@@ -221,6 +297,9 @@ async fn secrets_and_signing_are_off_by_default() {
     assert!(get().await.1);
     let later = chrono::Utc::now() + chrono::Duration::minutes(5);
     f.ok("entries.update", json!({ "id": pw, "patch": { "attrs": { "ai_secret_until": later } } })).await;
+    // Срок без списка полей не открывает ничего: поля владелец называет явно.
+    assert!(get().await.1);
+    f.ok("entries.update", json!({ "id": pw, "patch": { "attrs": { "ai_secret_fields": "Password" } } })).await;
     let (r, _) = tokio::join!(get(), f.decide("once"));
     assert_eq!(r, ("db-pass-777".into(), false));
 
@@ -681,7 +760,10 @@ async fn agents_log_in_through_arsenal_without_seeing_secrets() {
     // Изменяющий запрос подтверждает владелец, DELETE считается опасным.
     let post = json!({ "account": "CRM API", "method": "POST", "path": "/v1/users", "body": "{\"name\":\"x\"}", "headers": { "Content-Type": "application/json" } });
     let (r, d) = tokio::join!(a.tool("http_request", post.clone()), f.decide("deny"));
-    assert!(r.1 && d["operation"] == "auth" && d["detail"] == "POST /v1/users", "{d}");
+    // Владелец видит не только метод и путь, но и заголовки с телом.
+    let shown = d["detail"].as_str().unwrap();
+    assert!(r.1 && d["operation"] == "auth" && shown.starts_with("POST /v1/users [заголовков: 1, тело: 12 байт, sha256 "), "{d}");
+    assert!(shown.contains("Content-Type: application/json") && shown.ends_with("{\"name\":\"x\"}"), "{d}");
     let (r, _) = tokio::join!(a.tool("http_request", post), f.decide("once"));
     assert!(!r.1, "{}", r.0);
     let del = a.tool("http_request", json!({ "account": "CRM API", "method": "DELETE", "path": "/v1/users/7" }));

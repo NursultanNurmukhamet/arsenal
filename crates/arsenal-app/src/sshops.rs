@@ -328,6 +328,7 @@ impl App {
             ("SSH_ASKPASS_REQUIRE", "force".into()),
             ("DISPLAY", std::env::var_os("DISPLAY").unwrap_or_else(|| ":0".into())),
             (askpass::VAR, responder.endpoint.clone().into()),
+            (askpass::KEY, responder.key.clone().into()),
         ];
         ssh::exec_with_password(t, agent.endpoint(), &env, command, stdin, &STEP).await
     }
