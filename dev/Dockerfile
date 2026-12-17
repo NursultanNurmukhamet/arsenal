@@ -7,9 +7,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     mingw-w64 nsis \
     openssh-client openssh-server sshpass putty-tools ansible-core python3-pytest \
     xvfb xauth dbus-x11 imagemagick xdotool fonts-dejavu-core gnome-keyring \
-    nodejs npm \
  && (apt-get install -y --no-install-recommends keepassxc-minimal || apt-get install -y --no-install-recommends keepassxc) \
  && rm -rf /var/lib/apt/lists/*
+# Node закреплён по хешу, как в Dockerfile.package: Node 20 из Debian слишком стар для тестов интерфейса.
+RUN curl -fsSLo /tmp/node.tar.gz https://nodejs.org/dist/v24.11.1/node-v24.11.1-linux-x64.tar.gz \
+ && echo "58a5ff5cc8f2200e458bea22e329d5c1994aa1b111d499ca46ec2411d58239ca  /tmp/node.tar.gz" | sha256sum -c - \
+ && tar xzf /tmp/node.tar.gz -C /usr/local --strip-components=1 && rm /tmp/node.tar.gz
 RUN rustup component add clippy rustfmt && rustup target add x86_64-pc-windows-gnu \
  && npm install -g pnpm@10.34.10
 ENV CARGO_TARGET_DIR=/target CARGO_TERM_COLOR=never
