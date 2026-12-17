@@ -22,12 +22,13 @@ import {
   Settings,
   ShieldAlert,
   Star,
+  SunMoon,
   Trash2,
   Upload,
   type LucideIcon,
 } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
-import { attempt, lock, refreshEntries, vaultSwitcher } from "../../lib/actions";
+import { attempt, lock, refreshEntries, toggleTheme, vaultSwitcher } from "../../lib/actions";
 import { api } from "../../lib/api";
 import { byView } from "../../lib/browse";
 import { useT } from "../../lib/i18n";
@@ -263,7 +264,9 @@ function SmartList() {
 
 export function Sidebar({ collapsed }: { collapsed: boolean }) {
   const t = useT();
-  const name = useStore((s) => s.status?.name);
+  const label = useStore((s) => s.status?.label);
+  const fileName = useStore((s) => s.status?.name);
+  const name = label || fileName;
   const open = useStore((s) => s.prefs.sidebar);
   const badges = useBadges();
   const [menu, setMenu] = useState<MenuState | null>(null);
@@ -325,6 +328,7 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
             {t("lock")}
           </button>
         )}
+        <IconButton icon={SunMoon} label={t("theme.toggle")} onClick={() => void toggleTheme()} />
         <IconButton icon={Settings} label={t("nav.settings")} onClick={() => navigate({ section: "settings" })} />
       </div>
       {menu && <Menu menu={menu} onClose={() => setMenu(null)} />}

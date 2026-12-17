@@ -172,6 +172,10 @@ struct Credentials {
     path: String,
     password: Zeroizing<String>,
     keyfile: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    org: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -362,16 +366,26 @@ impl App {
             .iter()
             .map(|p| {
                 let path = Path::new(p);
-                json!({ "path": p, "name": file_name(path), "quick_unlock": self.host.quick_exists(path) })
+                let acc = g.store.local.accounts.get(p);
+                json!({
+                    "path": p,
+                    "name": file_name(path),
+                    "label": acc.and_then(|a| a.name.clone()),
+                    "org": acc.and_then(|a| a.org.clone()),
+                    "quick_unlock": self.host.quick_exists(path),
+                })
             })
             .collect();
         let left = chrono::Duration::minutes(i64::from(g.store.local.settings.lock_minutes));
         let open = g.open.as_ref();
         let current = open.map(|o| o.vault.path().display().to_string()).or(g.store.local.recent.first().cloned());
         let agents = open.map_or(0, |o| o.state.policy.agents.iter().filter(|a| a.usable()).count());
+        let account = current.as_deref().and_then(|p| g.store.local.accounts.get(p));
         json!({
             "state": if open.is_some() { "unlocked" } else if recent.is_empty() { "no_vault" } else { "locked" },
             "name": current.as_deref().map(|p| file_name(Path::new(p))),
+            "label": account.and_then(|a| a.name.clone()),
+            "org": account.and_then(|a| a.org.clone()),
             "vault": current,
             "recent": recent,
             "locks_at": open.map(|_| g.last_activity.1 + left),
@@ -553,7 +567,22 @@ impl App {
             "vault.create" | "vault.unlock" => {
                 let c: Credentials = args(params)?;
                 let keyfile = read_keyfile(c.keyfile.as_deref())?;
-                self.unlock(&c.path, &c.password, keyfile, method == "vault.create")?;
+                let create = method == "vault.create";
+                self.unlock(&c.path, &c.password, keyfile, create)?;
+                // Название и организация задаются при создании; при обычном входе их не трогаем.
+                if create && (c.name.is_some() || c.org.is_some()) {
+                    self.lock().store.set_account(&c.path, c.name.as_deref(), c.org.as_deref())?;
+                }
+            }
+            "vault.set_account" => {
+                #[derive(Deserialize)]
+                struct P {
+                    path: String,
+                    name: Option<String>,
+                    org: Option<String>,
+                }
+                let p: P = args(params)?;
+                self.lock().store.set_account(&p.path, p.name.as_deref(), p.org.as_deref())?;
             }
             "vault.quick_unlock" => {
                 let p: PathArg = args(params)?;

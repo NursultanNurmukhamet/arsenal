@@ -27,6 +27,8 @@ describe("основные сценарии", () => {
   it("разблокировка: неверный пароль, затем верный", async () => {
     vault = await openVault("");
     render(<App />);
+    // На старте — список учёток: выбираем нужную, затем вводим пароль.
+    await user.click(await screen.findByText("Рабочая"));
     const field = await screen.findByLabelText("Мастер-пароль");
     await user.type(field, "wrong{Enter}");
     expect(

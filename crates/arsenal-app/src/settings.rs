@@ -92,11 +92,20 @@ impl Settings {
     }
 }
 
+/// Название учётки и организация для показа в списке выбора (необязательные, задаёт пользователь).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Account {
+    pub name: Option<String>,
+    pub org: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Local {
     pub settings: Settings,
     pub recent: Vec<String>,
+    pub accounts: BTreeMap<String, Account>,
 }
 
 pub struct Store {
@@ -146,6 +155,25 @@ impl Store {
 
     pub fn forget(&mut self, path: &str) -> Result<()> {
         self.local.recent.retain(|p| p != path);
+        self.local.accounts.remove(path);
+        self.save()
+    }
+
+    /// Название и организация учётки. Пустые значения стирают подпись; слишком длинные отклоняются.
+    pub fn set_account(&mut self, path: &str, name: Option<&str>, org: Option<&str>) -> Result<()> {
+        let clean = |v: Option<&str>| -> Result<Option<String>> {
+            let v = v.map(str::trim).filter(|s| !s.is_empty());
+            if v.is_some_and(|s| s.chars().count() > 80) {
+                return Err(ApiError::invalid("название не длиннее 80 символов"));
+            }
+            Ok(v.map(str::to_owned))
+        };
+        let account = Account { name: clean(name)?, org: clean(org)? };
+        if account == Account::default() {
+            self.local.accounts.remove(path);
+        } else {
+            self.local.accounts.insert(path.to_owned(), account);
+        }
         self.save()
     }
 }

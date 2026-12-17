@@ -36,6 +36,7 @@ const OPEN_METHODS = new Set([
   "vault.unlock",
   "vault.quick_unlock",
   "vault.forget",
+  "vault.set_account",
   "vault.lock",
   "settings.get",
   "settings.set",
@@ -86,8 +87,8 @@ export class MockBackend implements Backend {
     this.recent = fresh
       ? []
       : [
-          { path: VAULT, name: "Arsenal", quick_unlock: true },
-          { path: "D:\\Sync\\team.kdbx", name: "team", quick_unlock: false },
+          { path: VAULT, name: "Arsenal", label: "Рабочая", org: "Acme", quick_unlock: true },
+          { path: "D:\\Sync\\team.kdbx", name: "team", label: null, org: null, quick_unlock: false },
         ];
     const theme = options.get("theme");
     if (theme === "light" || theme === "system") this.settings.theme = theme;
@@ -187,6 +188,8 @@ export class MockBackend implements Backend {
       state: this.state,
       vault: this.path,
       name: this.recent.find((v) => v.path === this.path)?.name ?? null,
+      label: this.recent.find((v) => v.path === this.path)?.label ?? null,
+      org: this.recent.find((v) => v.path === this.path)?.org ?? null,
       recent: this.recent,
       locks_at: unlocked ? new Date(this.locksAt).toISOString() : null,
       loaded_keys: this.loaded,
@@ -266,7 +269,7 @@ export class MockBackend implements Backend {
       fail("wrong_key", "Неверный пароль или ключевой файл");
     }
     this.failures = 0;
-    if (!this.recent.some((v) => v.path === path)) this.recent.unshift({ path, name: vaultName(path), quick_unlock: false });
+    if (!this.recent.some((v) => v.path === path)) this.recent.unshift({ path, name: vaultName(path), label: null, org: null, quick_unlock: false });
     this.open(path, true);
     return this.status();
   }
@@ -329,7 +332,7 @@ export class MockBackend implements Backend {
     status: this.status,
     "vault.create": (p) => {
       const path = text(p, "path");
-      this.recent.unshift({ path, name: vaultName(path), quick_unlock: false });
+      this.recent.unshift({ path, name: vaultName(path), label: text(p, "name") || null, org: text(p, "org") || null, quick_unlock: false });
       this.open(path, false);
       return this.status();
     },
@@ -346,6 +349,14 @@ export class MockBackend implements Backend {
       this.recent = this.recent.filter((v) => v.path !== p.path);
       this.path = this.recent[0]?.path ?? null;
       if (!this.path) this.state = "no_vault";
+      return this.status();
+    },
+    "vault.set_account": (p) => {
+      const account = this.recent.find((v) => v.path === text(p, "path"));
+      if (account) {
+        account.label = text(p, "name") || null;
+        account.org = text(p, "org") || null;
+      }
       return this.status();
     },
     "vault.change_password": (p) => {

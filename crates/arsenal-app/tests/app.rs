@@ -729,3 +729,39 @@ async fn agents_log_in_through_arsenal_without_seeing_secrets() {
         "{log}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn account_label_and_org() {
+    let f = Fixture::new().await;
+    let path = f.vault().display().to_string();
+
+    // По умолчанию подписи нет, имя учётки — имя файла.
+    let s = f.ok("status", Value::Null).await;
+    assert_eq!(s["label"], Value::Null);
+    assert_eq!(s["recent"][0]["label"], Value::Null);
+    assert_eq!(s["recent"][0]["name"], "work");
+
+    // Название и организация попадают в статус, имя файла не меняется.
+    let s = f.ok("vault.set_account", json!({ "path": path, "name": "Рабочая", "org": "Acme" })).await;
+    assert_eq!(s["label"], "Рабочая");
+    assert_eq!(s["org"], "Acme");
+    assert_eq!(s["recent"][0]["label"], "Рабочая");
+    assert_eq!(s["recent"][0]["org"], "Acme");
+    assert_eq!(s["recent"][0]["name"], "work");
+
+    // Пустые значения стирают подпись.
+    let s = f.ok("vault.set_account", json!({ "path": path, "name": "  ", "org": "" })).await;
+    assert_eq!(s["label"], Value::Null);
+    assert_eq!(s["org"], Value::Null);
+
+    // Слишком длинное название отклоняется.
+    assert_eq!(f.err("vault.set_account", json!({ "path": path, "name": "x".repeat(81) })).await, "invalid");
+
+    // Убранная из списка учётка теряет подпись: вернём её входом и проверим.
+    f.ok("vault.set_account", json!({ "path": path, "name": "Рабочая" })).await;
+    f.ok("vault.forget", json!({ "path": path })).await;
+    f.ok("vault.lock", Value::Null).await;
+    let s = f.ok("vault.unlock", json!({ "path": path, "password": MASTER })).await;
+    assert_eq!(s["recent"][0]["path"], path);
+    assert_eq!(s["recent"][0]["label"], Value::Null);
+}

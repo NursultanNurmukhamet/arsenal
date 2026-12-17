@@ -1,16 +1,17 @@
-import { ChevronDown, Fingerprint, FolderOpen, Plus, X } from "lucide-react";
+import { ArrowLeft, ChevronRight, Fingerprint, FolderOpen, MoreVertical, Pencil, Plus, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { KeyfilePicker } from "../components/dialogs/VaultDialogs";
 import { Menu, type MenuState } from "../components/ui/Menu";
+import { Modal } from "../components/ui/Modal";
 import { PasswordInput } from "../components/ui/PasswordInput";
-import { Button, Field, Notice } from "../components/ui/controls";
-import { applyStatus, errorText, setSettings } from "../lib/actions";
+import { Button, Field, IconButton, Input, Notice } from "../components/ui/controls";
+import { accountName, applyStatus, errorText, setAccount, setSettings } from "../lib/actions";
 import { ApiError, api, native } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { openDialog, setPrefs, useStore } from "../lib/store";
 import type { Status } from "../lib/types";
 
-const fileName = (path: string) => path.split(/[\\/]/).at(-1)?.replace(/\.kdbx$/i, "") ?? path;
+type Recent = Status["recent"][number];
 
 function Frame({ children }: { children: ReactNode }) {
   return (
@@ -40,13 +41,134 @@ function useAttempt() {
   return { busy, error, run };
 }
 
-function UnlockForm({ path, setMode }: { path: string; setMode: (mode: Mode) => void }) {
+/** Окно задания названия и организации учётки. Пустые поля стирают подпись. */
+function RenameDialog({ account, onClose }: { account: Recent; onClose: () => void }) {
+  const t = useT();
+  const [name, setName] = useState(account.label ?? "");
+  const [org, setOrg] = useState(account.org ?? "");
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await setAccount(account.path, name, org);
+      onClose();
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      title={t("account.edit_title")}
+      width="sm"
+      onClose={onClose}
+      onSubmit={() => void save()}
+      footer={
+        <>
+          <Button onClick={onClose}>{t("cancel")}</Button>
+          <Button type="submit" variant="primary" disabled={busy}>
+            {t("save")}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <Field label={t("account.name")} hint={t("account.name_hint")}>
+          <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} autoFocus placeholder={accountName(account.path)} />
+        </Field>
+        <Field label={t("account.org")}>
+          <Input value={org} onChange={(e) => setOrg(e.target.value)} maxLength={80} />
+        </Field>
+        <p className="truncate font-mono text-xs text-faint" title={account.path}>
+          {account.path}
+        </p>
+      </div>
+    </Modal>
+  );
+}
+
+/** Экран выбора учётки при старте: список сохранённых файлов плюс создание и открытие. */
+function Picker({ setMode }: { setMode: (mode: Mode) => void }) {
+  const t = useT();
+  const status = useStore((s) => s.status);
+  const language = useStore((s) => s.settings.language);
+  const recent = status?.recent ?? [];
+  const quickReady = status?.quick_unlock_available;
+  const [menu, setMenu] = useState<MenuState | null>(null);
+  const [rename, setRename] = useState<Recent | null>(null);
+
+  const rowMenu = (e: React.MouseEvent, v: Recent) => {
+    e.stopPropagation();
+    const box = e.currentTarget.getBoundingClientRect();
+    setMenu({
+      x: box.right - 180,
+      y: box.bottom + 4,
+      items: [
+        { label: t("account.rename"), icon: Pencil, run: () => setRename(v) },
+        { label: t("vault.forget"), icon: X, danger: true, run: () => void forget(v.path) },
+      ],
+    });
+  };
+  const forget = async (path: string) => {
+    try {
+      applyStatus(await api<Status>("vault.forget", { path }));
+    } catch {
+      /* статус обновится при следующем действии */
+    }
+  };
+
+  return (
+    <Frame>
+      <h1 className="mb-5 text-center text-xl font-semibold">{t("vault.choose")}</h1>
+      <ul className="space-y-2">
+        {recent.map((v) => (
+          <li key={v.path}>
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => setMode({ type: "unlock", path: v.path })}
+              onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), setMode({ type: "unlock", path: v.path }))}
+              className="group flex w-full cursor-pointer items-center gap-3 rounded-lg border border-line bg-panel px-3 py-2.5 text-left hover:border-accent"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate font-medium">{v.label || v.name}</span>
+                  {v.quick_unlock && quickReady && <Fingerprint className="size-3.5 shrink-0 text-faint" aria-hidden />}
+                </div>
+                {v.org && <div className="truncate text-sm text-muted">{v.org}</div>}
+                <div className="truncate font-mono text-xs text-faint" title={v.path}>
+                  {v.path}
+                </div>
+              </div>
+              <IconButton icon={MoreVertical} label={t("account.options")} className="opacity-0 group-hover:opacity-100" onClick={(e) => rowMenu(e, v)} />
+              <ChevronRight className="size-4 shrink-0 text-faint" aria-hidden />
+            </div>
+          </li>
+        ))}
+      </ul>
+      <div className="mt-5 flex gap-2">
+        <Button size="lg" icon={FolderOpen} className="flex-1" onClick={() => void openFile(setMode, t("vault.open_file"))}>
+          {t("vault.open_file")}
+        </Button>
+        <Button size="lg" variant="primary" icon={Plus} className="flex-1" onClick={() => setMode({ type: "create" })}>
+          {t("vault.create")}
+        </Button>
+      </div>
+      <Button variant="ghost" size="sm" className="mx-auto mt-6 flex" onClick={() => void setSettings({ language: language === "ru" ? "en" : "ru" })}>
+        {language === "ru" ? "English" : "Русский"}
+      </Button>
+      {menu && <Menu menu={menu} onClose={() => setMenu(null)} />}
+      {rename && <RenameDialog account={rename} onClose={() => setRename(null)} />}
+    </Frame>
+  );
+}
+
+function UnlockForm({ path, setMode, canBack }: { path: string; setMode: (mode: Mode) => void; canBack: boolean }) {
   const t = useT();
   const status = useStore((s) => s.status);
   const [password, setPassword] = useState("");
   const [keyfile, setKeyfile] = useState("");
   const [showKeyfile, setShowKeyfile] = useState(false);
-  const [menu, setMenu] = useState<MenuState | null>(null);
   const { busy, error, run } = useAttempt();
   const recent = status?.recent ?? [];
   const current = recent.find((v) => v.path === path);
@@ -62,26 +184,6 @@ function UnlockForm({ path, setMode }: { path: string; setMode: (mode: Mode) => 
     });
   const quickUnlock = () => run(async () => applyStatus(await api<Status>("vault.quick_unlock", { path })));
 
-  const choose = (e: React.MouseEvent) => {
-    const box = e.currentTarget.getBoundingClientRect();
-    setMenu({
-      x: box.left,
-      y: box.bottom + 4,
-      items: [
-        ...recent.map((v) => ({ label: v.name, run: () => setMode({ type: "unlock", path: v.path }) })),
-        { label: t("vault.open_file"), icon: FolderOpen, separated: true, run: () => void openFile(setMode, t("vault.open_file")) },
-        { label: t("vault.create"), icon: Plus, run: () => setMode({ type: "create" }) },
-        ...(current ? [{ label: t("vault.forget"), icon: X, run: () => void forget() }] : []),
-      ],
-    });
-  };
-  const forget = () =>
-    run(async () => {
-      const next = await api<Status>("vault.forget", { path });
-      applyStatus(next);
-      setMode(next.recent[0] ? { type: "unlock", path: next.recent[0].path } : { type: "start" });
-    });
-
   return (
     <Frame>
       <form
@@ -91,11 +193,14 @@ function UnlockForm({ path, setMode }: { path: string; setMode: (mode: Mode) => 
         }}
       >
         <h1 className="sr-only">{t("unlock.title")}</h1>
+        {canBack && (
+          <Button variant="ghost" size="sm" icon={ArrowLeft} className="mb-2" onClick={() => setMode({ type: "picker" })}>
+            {t("vault.choose")}
+          </Button>
+        )}
         <div className="mb-6 text-center">
-          <button type="button" aria-haspopup="menu" title={t("vault.switch")} onClick={choose} className="inline-flex max-w-full items-center gap-1.5 rounded-md px-2.5 py-1 hover:bg-raised">
-            <span className="truncate text-xl font-semibold">{current?.name ?? fileName(path)}</span>
-            <ChevronDown className="size-4 shrink-0 text-faint" aria-hidden />
-          </button>
+          <div className="truncate text-xl font-semibold">{current?.label || accountName(path)}</div>
+          {current?.org && <p className="mt-0.5 truncate text-sm text-muted">{current.org}</p>}
           <p className="mt-0.5 truncate font-mono text-xs text-faint" title={path}>
             {path}
           </p>
@@ -121,7 +226,6 @@ function UnlockForm({ path, setMode }: { path: string; setMode: (mode: Mode) => 
           )}
         </div>
       </form>
-      {menu && <Menu menu={menu} onClose={() => setMenu(null)} />}
     </Frame>
   );
 }
@@ -129,6 +233,8 @@ function UnlockForm({ path, setMode }: { path: string; setMode: (mode: Mode) => 
 function CreateForm({ onBack }: { onBack: () => void }) {
   const t = useT();
   const [path, setPath] = useState("");
+  const [name, setName] = useState("");
+  const [org, setOrg] = useState("");
   const [password, setPassword] = useState("");
   const [repeat, setRepeat] = useState("");
   const [keyfile, setKeyfile] = useState("");
@@ -140,7 +246,7 @@ function CreateForm({ onBack }: { onBack: () => void }) {
   const ready = path !== "" && password !== "" && password === repeat && !busy;
   const create = () =>
     run(async () => {
-      applyStatus(await api<Status>("vault.create", { path, password, ...(keyfile && { keyfile }) }));
+      applyStatus(await api<Status>("vault.create", { path, password, ...(name && { name }), ...(org && { org }), ...(keyfile && { keyfile }) }));
       setPrefs({ commands: [], order: [] });
       openDialog({ type: "welcome" });
     });
@@ -163,6 +269,12 @@ function CreateForm({ onBack }: { onBack: () => void }) {
             <span className="truncate">{path || t("vault.pick_place")}</span>
           </Button>
         </div>
+        <Field label={t("account.name")} hint={t("account.name_hint")}>
+          <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} />
+        </Field>
+        <Field label={t("account.org")}>
+          <Input value={org} onChange={(e) => setOrg(e.target.value)} maxLength={80} />
+        </Field>
         <Field label={t("master_password")}>
           <PasswordInput value={password} onValue={setPassword} meter />
         </Field>
@@ -209,7 +321,7 @@ function Start({ setMode }: { setMode: (mode: Mode) => void }) {
   );
 }
 
-type Mode = { type: "start" } | { type: "create" } | { type: "unlock"; path: string };
+type Mode = { type: "picker" } | { type: "start" } | { type: "create" } | { type: "unlock"; path: string };
 
 async function openFile(setMode: (mode: Mode) => void, title: string) {
   const path = await native().pickOpen({ title, extensions: ["kdbx"] });
@@ -219,10 +331,14 @@ async function openFile(setMode: (mode: Mode) => void, title: string) {
 export function Unlock() {
   const status = useStore((s) => s.status);
   const next = useStore((s) => s.nextVault);
-  const known = next ?? status?.vault ?? status?.recent[0]?.path ?? "";
+  const recent = status?.recent ?? [];
   const [chosen, setMode] = useState<Mode | null>(null);
-  const mode: Mode = chosen ?? (known ? { type: "unlock", path: known } : { type: "start" });
-  if (mode.type === "create") return <CreateForm onBack={() => setMode(null)} />;
+  // Переключение хранилища из открытого приложения ведёт прямо к паролю выбранного файла.
+  const forced: Mode | null = next ? { type: "unlock", path: next } : null;
+  const fallback: Mode = recent.length > 0 ? { type: "picker" } : { type: "start" };
+  const mode: Mode = chosen ?? forced ?? fallback;
+  if (mode.type === "create") return <CreateForm onBack={() => setMode(recent.length > 0 ? { type: "picker" } : { type: "start" })} />;
   if (mode.type === "start") return <Start setMode={setMode} />;
-  return <UnlockForm key={mode.path} path={mode.path} setMode={setMode} />;
+  if (mode.type === "picker") return <Picker setMode={setMode} />;
+  return <UnlockForm key={mode.path} path={mode.path} setMode={setMode} canBack={recent.length > 0} />;
 }

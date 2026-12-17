@@ -54,7 +54,9 @@ export interface Status {
   state: "no_vault" | "locked" | "unlocked";
   vault: string | null;
   name: string | null;
-  recent: { path: string; name: string; quick_unlock: boolean }[];
+  label: string | null;
+  org: string | null;
+  recent: { path: string; name: string; label: string | null; org: string | null; quick_unlock: boolean }[];
   locks_at: string | null;
   loaded_keys: LoadedKey[];
   active_agents: number;

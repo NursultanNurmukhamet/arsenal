@@ -112,10 +112,29 @@ export function vaultSwitcher() {
   return [
     ...(status?.recent ?? []).map((v) => {
       const current = v.path === status?.vault;
-      return { label: current ? tr("vault.current", { name: v.name }) : v.name, run: () => void (current || go(v.path)) };
+      const name = v.label || v.name;
+      return { label: current ? tr("vault.current", { name }) : name, run: () => void (current || go(v.path)) };
     }),
     { label: tr("vault.other"), separated: true, run: () => void go("") },
   ];
+}
+
+/** Название учётки по пути: своё, иначе имя файла. */
+export function accountName(path: string, label?: string | null) {
+  if (label) return label;
+  return path.split(/[\\/]/).at(-1)?.replace(/\.kdbx$/i, "") ?? path;
+}
+
+/** Задать или стереть название и организацию учётки. */
+export async function setAccount(path: string, name: string, org: string) {
+  await attempt(async () => applyStatus(await api<Status>("vault.set_account", { path, name: name || null, org: org || null })));
+}
+
+/** Быстрое переключение темы вне настроек: тёмная ⇄ светлая. «Как в системе» переходит к явной. */
+export async function toggleTheme() {
+  const theme = get().settings.theme;
+  const dark = theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+  await setSettings({ theme: dark ? "light" : "dark" });
 }
 
 export async function setSettings(patch: Partial<Settings>) {
