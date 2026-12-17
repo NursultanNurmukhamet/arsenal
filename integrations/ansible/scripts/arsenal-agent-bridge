@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Мост ssh-agent для WSL: Unix-сокет -> arsenal.exe agent-relay -> агент Arsenal в Windows.
+
+    eval "$(scripts/arsenal-agent-bridge)"      запустить в фоне (или подключиться к уже запущенному)
+    scripts/arsenal-agent-bridge -k             остановить
+    scripts/arsenal-agent-bridge -D             работать в этом окне, Ctrl+C останавливает
+
+Приватные ключи через мост не проходят: агент только подписывает. Сокет доступен одному пользователю.
+"""
+import argparse
+import asyncio
+import fcntl
+import os
+import shlex
+import signal
+import socket
+import stat
+import sys
+import time
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'plugins', 'plugin_utils'))
+try:
+    import arsenal_cli
+    from arsenal_cli import ArsenalError
+except ImportError:
+    sys.exit('Не найден файл arsenal_cli.py. Не копируйте скрипт отдельно: сделайте на него ссылку (ln -s).')
+
+MAX_CONNECTIONS = 64   # одновременных программ arsenal; остальные соединения ждут очереди
+CLOSE_GRACE = 3        # секунд на завершение arsenal после того, как ssh закрыл соединение
+CHUNK = 65536
+SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+
+def log(message):
+    print('arsenal-agent-bridge: %s' % message, file=sys.stderr, flush=True)
+
+
+# --- Каталог, блокировка, сокет ---
+
+def is_private_dir(path, strict):
+    """Каталог наш, не ссылка, чужие не могут в него писать (strict: и даже смотреть)."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+            and not info.st_mode & (0o077 if strict else 0o022))
+
+
+def default_socket():
+    runtime = os.environ.get('XDG_RUNTIME_DIR')
+    if runtime and os.path.isabs(runtime) and is_private_dir(runtime, strict=True):
+        folder = os.path.join(runtime, 'arsenal')
+    else:
+        # В WSL без systemd этого каталога часто нет.
+        folder = '/tmp/arsenal-%d' % os.getuid()
+    return os.path.join(folder, 'bridge.sock')
+
+
+def prepare_dir(folder, strict):
+    try:
+        os.mkdir(folder, 0o700)
+    except FileExistsError:
+        pass
+    except OSError as error:
+        raise ArsenalError('Не удалось создать каталог %s: %s.' % (folder, error.strerror)) from None
+    # Проверяем и только что созданный, и готовый: его мог заранее создать кто-то другой.
+    if not is_private_dir(folder, strict):
+        raise ArsenalError('Каталог %s небезопасен: он должен принадлежать вам и быть закрыт для других '
+                           '(права 0700). Исправьте его или выберите другой параметром --socket.' % folder)
+
+
+def lock(path, create=True):
+    """Файл блокировки, который держит работающий мост. None: мост уже работает."""
+    flags = os.O_RDWR | os.O_NOFOLLOW | (os.O_CREAT if create else 0)
+    fd = os.open(path + '.lock', flags, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def running_pid(path):
+    try:
+        with open(path + '.lock') as stream:
+            return int(stream.read())
+    except (OSError, ValueError):
+        return None
+
+
+def accepts(path):
+    with socket.socket(socket.AF_UNIX) as probe:
+        probe.settimeout(2)
+        try:
+            probe.connect(path)
+            return True
+        except OSError:
+            return False
+
+
+def bind(path):
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+            raise ArsenalError('По пути %s уже лежит что-то другое. Выберите другой путь.' % path)
+        if accepts(path):
+            raise ArsenalError('Сокет %s занят другой программой. Выберите другой путь.' % path)
+        os.unlink(path)  # остался после сбоя
+    listener = socket.socket(socket.AF_UNIX)
+    umask = os.umask(0o177)
+    try:
+        listener.bind(path)
+    except OSError as error:
+        raise ArsenalError('Не удалось создать сокет %s: %s.' % (path, error.strerror or error)) from None
+    finally:
+        os.umask(umask)
+    listener.listen(128)
+    return listener
+
+
+# --- Передача данных ---
+
+class Bridge:
+
+    def __init__(self, listener, executable):
+        self.listener = listener
+        self.executable = executable
+        self.tasks = set()
+
+    async def serve(self):
+        loop = asyncio.get_running_loop()
+        stop = asyncio.Event()
+        for number in SIGNALS:
+            loop.add_signal_handler(number, stop.set)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
+        self.slots = asyncio.Semaphore(MAX_CONNECTIONS)
+        server = await asyncio.start_unix_server(self.accept, sock=self.listener)
+        await stop.wait()
+        server.close()
+        for task in list(self.tasks):
+            task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+
+    async def accept(self, reader, writer):
+        task = asyncio.current_task()
+        self.tasks.add(task)
+        try:
+            async with self.slots:
+                await self.relay(reader, writer)
+        except asyncio.CancelledError:
+            pass  # остановка моста
+        except ConnectionError:
+            pass  # ssh оборвал соединение
+        except ArsenalError as error:
+            log(error)
+        finally:
+            self.tasks.discard(task)
+            writer.close()
+
+    async def relay(self, reader, writer):
+        # Клиент агента всегда говорит первым. Пока он молчит, запускать arsenal незачем.
+        first = await reader.read(CHUNK)
+        if not first:
+            return
+        try:
+            child = await asyncio.create_subprocess_exec(
+                self.executable, 'agent-relay', stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE, env=arsenal_cli.child_env(self.executable))
+        except OSError as error:
+            raise arsenal_cli.explain_start_failure(error, self.executable) from None
+
+        child.stdin.write(first)
+        errors = asyncio.ensure_future(tail(child.stderr))
+        upstream = asyncio.ensure_future(self.pump(reader, child.stdin))
+        downstream = asyncio.ensure_future(self.pump(child.stdout, writer))
+        stopped_by_us = False
+        try:
+            await asyncio.wait({upstream, downstream}, return_when=asyncio.FIRST_COMPLETED)
+            if not downstream.done():  # ssh закрыл соединение, arsenal должен завершиться сам
+                await asyncio.wait({downstream}, timeout=CLOSE_GRACE)
+            try:
+                await asyncio.wait_for(child.wait(), CLOSE_GRACE)
+            except asyncio.TimeoutError:
+                stopped_by_us = True
+        finally:
+            for task in (upstream, downstream):
+                task.cancel()
+            if child.returncode is None:
+                child.kill()
+                await child.wait()
+            await asyncio.wait({errors}, timeout=1)
+            errors.cancel()
+            await asyncio.gather(upstream, downstream, errors, return_exceptions=True)
+        if child.returncode and not stopped_by_us:
+            text = b'' if errors.cancelled() else errors.result()
+            raise arsenal_cli.explain_exit(child.returncode, self.executable, 'агент ssh', text)
+
+    @staticmethod
+    async def pump(source, target):
+        """Переносит байты до конца потока и передаёт конец дальше."""
+        try:
+            while True:
+                data = await source.read(CHUNK)
+                if not data:
+                    break
+                target.write(data)
+                await target.drain()
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            target.close()
+
+
+async def tail(stream):
+    """Вычитывает stderr целиком, чтобы arsenal не завис на полном канале, но хранит только конец."""
+    kept = b''
+    while True:
+        data = await stream.read(CHUNK)
+        if not data:
+            return kept
+        kept = (kept + data)[-2000:]
+
+
+# --- Запуск ---
+
+def announce(path, pid):
+    print('export SSH_AUTH_SOCK=%s;' % shlex.quote(path))
+    if pid:
+        print('export SSH_AGENT_PID=%d;' % pid)
+    sys.stdout.flush()
+
+
+def write_pid(lock_fd, pid):
+    os.ftruncate(lock_fd, 0)
+    os.pwrite(lock_fd, b'%d\n' % pid, 0)
+
+
+def serve(listener, path, lock_fd, executable):
+    inode = os.lstat(path).st_ino
+    try:
+        asyncio.run(Bridge(listener, executable).serve())
+    finally:
+        try:
+            if os.lstat(path).st_ino == inode:
+                os.unlink(path)
+        except FileNotFoundError:
+            pass
+        os.ftruncate(lock_fd, 0)
+        os.close(lock_fd)
+
+
+def detach(path, lock_fd):
+    """Уходит в фон: исходный процесс печатает переменные и завершается, дальше работает потомок."""
+    pid = os.fork()
+    if pid:
+        write_pid(lock_fd, pid)
+        announce(path, pid)
+        os._exit(0)
+    os.setsid()
+    os.chdir('/')
+    null = os.open(os.devnull, os.O_RDWR)
+    journal = os.open(path + '.log', os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    # Обязательно закрыть исходный stdout: иначе eval "$(...)" будет ждать вечно.
+    for target, source in ((0, null), (1, null), (2, journal)):
+        os.dup2(source, target)
+    os.close(null)
+    os.close(journal)
+
+
+def stop(path):
+    try:
+        fd = lock(path, create=False)
+    except FileNotFoundError:
+        fd = -1
+    pid = running_pid(path)
+    if fd is not None or not pid:
+        raise ArsenalError('Мост не запущен.')
+    os.kill(pid, signal.SIGTERM)
+    for _attempt in range(100):
+        fd = lock(path, create=False)
+        if fd is not None:
+            os.close(fd)
+            print('unset SSH_AUTH_SOCK;\nunset SSH_AGENT_PID;')
+            return
+        time.sleep(0.1)
+    raise ArsenalError('Мост (процесс %d) не завершился за 10 с.' % pid)
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Мост ssh-agent для WSL к Arsenal в Windows')
+    parser.add_argument('--socket', help='путь сокета (по умолчанию в $XDG_RUNTIME_DIR/arsenal)')
+    parser.add_argument('-D', '--foreground', action='store_true', help='не уходить в фон')
+    parser.add_argument('-k', '--kill', action='store_true', help='остановить запущенный мост')
+    args = parser.parse_args()
+
+    path = os.path.abspath(os.path.expanduser(args.socket)) if args.socket else default_socket()
+    prepare_dir(os.path.dirname(path), strict=not args.socket)
+    if args.kill:
+        return stop(path)
+
+    executable = os.path.abspath(arsenal_cli.find_executable(windows_first=True))  # в фоне каталог другой
+    lock_fd = lock(path)
+    if lock_fd is None:
+        for _attempt in range(50):  # другой мост мог стартовать только что
+            if running_pid(path) and accepts(path):
+                return announce(path, running_pid(path))
+            time.sleep(0.1)
+        raise ArsenalError('Мост уже запускается, но не отвечает. Остановите его: arsenal-agent-bridge -k')
+    listener = bind(path)
+    # До установки обработчиков сигнал подождёт, иначе после раннего -k остался бы сокет.
+    signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+    if args.foreground:
+        write_pid(lock_fd, os.getpid())
+        announce(path, None)
+    else:
+        detach(path, lock_fd)
+    serve(listener, path, lock_fd, executable)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except ArsenalError as error:
+        log(error)
+        sys.exit(1)
+    except OSError as error:
+        log('%s: %s' % (error.filename or 'ошибка', error.strerror))
+        sys.exit(1)

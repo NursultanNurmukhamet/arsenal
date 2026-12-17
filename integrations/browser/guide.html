@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <title>Arsenal: перенос паролей из Google</title>
+    <link rel="stylesheet" href="popup.css" />
+    <style>
+      body {
+        width: auto;
+        max-width: 720px;
+        margin: 0 auto;
+        padding: 32px 24px 48px;
+        font-size: 14px;
+        line-height: 1.6;
+      }
+      h1 {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 22px;
+        margin: 0 0 8px;
+      }
+      h1 svg {
+        width: 28px;
+        height: 28px;
+        border-radius: 6px;
+      }
+      h2 {
+        font-size: 16px;
+        margin: 28px 0 8px;
+      }
+      ol {
+        padding-left: 22px;
+      }
+      li {
+        margin: 6px 0;
+      }
+      code {
+        padding: 1px 6px;
+        border-radius: 5px;
+        background: var(--hover);
+      }
+      .lead {
+        color: var(--muted);
+      }
+      .warn {
+        border: 1px solid var(--line);
+        border-left: 3px solid var(--warn);
+        border-radius: 8px;
+        padding: 10px 14px;
+        background: var(--panel);
+      }
+    </style>
+  </head>
+  <body>
+    <h1>
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="7" fill="#1f2226" />
+        <path d="M16 6 25 26h-4.2l-1.9-4.6h-5.8L11.2 26H7Z" fill="#8bbcd9" />
+        <path d="M16 13.2 17.7 17.8h-3.4Z" fill="#1f2226" />
+      </svg>
+      Перенос паролей из Google в Arsenal
+    </h1>
+    <p class="lead">Пароли переедут в зашифрованное хранилище Arsenal на этом компьютере. Расширение будет подставлять их на сайтах вместо Google.</p>
+
+    <h2>1. Выгрузите пароли из Chrome</h2>
+    <ol>
+      <li>Откройте <code>chrome://password-manager/settings</code> (в Edge: <code>edge://wallet/passwords</code>, меню «⋯», «Экспорт паролей»).</li>
+      <li>Нажмите «Экспортировать пароли» и подтвердите паролем Windows.</li>
+      <li>Сохраните файл <code>Пароли Chrome.csv</code>. В нём пароли открытым текстом.</li>
+    </ol>
+
+    <h2>2. Загрузите файл в Arsenal</h2>
+    <ol>
+      <li>В Arsenal откройте «Импорт» и выберите источник «Chrome, Edge, Firefox (CSV)».</li>
+      <li>Укажите файл. Arsenal покажет, сколько записей найдено и какие уже есть в хранилище.</li>
+      <li>Нажмите «Импортировать». Адреса сайтов сохраняются, поэтому расширение сразу узнает их.</li>
+    </ol>
+
+    <h2>3. Удалите следы</h2>
+    <ol>
+      <li>Удалите CSV-файл и очистите корзину: файл никак не защищён.</li>
+      <li>Проверьте в Arsenal несколько записей, затем удалите пароли в Google: <code>chrome://password-manager/settings</code>, «Удалить данные».</li>
+      <li>Отключите предложения Google: в настройках менеджера паролей выключите «Предлагать сохранение паролей» и «Автоматический вход».</li>
+    </ol>
+
+    <p class="warn">Пароли, синхронизированные с аккаунтом Google, хранятся и на серверах Google. Удаление в Chrome убирает их и оттуда, если включена синхронизация паролей.</p>
+
+    <h2>Как пользоваться расширением</h2>
+    <ol>
+      <li>Нажмите в поле логина или пароля, затем на значок Arsenal справа в поле, и выберите запись. Клавиатура: <code>Alt + ↓</code> в поле или <code>Ctrl + Shift + L</code> на странице.</li>
+      <li>После входа с новым паролем Arsenal предложит сохранить его, а если пароль сменился, обновить. Старый пароль остаётся в истории записи.</li>
+      <li>Если у записи есть код 2FA, он подставится в поле кода, или его можно скопировать из окна расширения.</li>
+      <li>Пока хранилище заблокировано, расширение ничего не получает.</li>
+    </ol>
+  </body>
+</html>

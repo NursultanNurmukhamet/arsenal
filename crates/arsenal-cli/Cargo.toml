@@ -1,0 +1,26 @@
+[package]
+name = "arsenal-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "arsenal"
+path = "src/main.rs"
+
+# Посредник между расширением браузера (native messaging) и приложением.
+[[bin]]
+name = "arsenal-browser-host"
+path = "src/bin/browser_host.rs"
+
+[dependencies]
+arsenal-app = { path = "../arsenal-app" }
+arsenal-core = { path = "../arsenal-core" }
+clap = { version = "4", features = ["derive"] }
+rpassword = "7"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-std", "io-util", "macros", "signal", "process"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <title>Arsenal</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header>
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#1f2226" /><path d="M16 6 25 26h-4.2l-1.9-4.6h-5.8L11.2 26H7Z" fill="#8bbcd9" /><path d="M16 13.2 17.7 17.8h-3.4Z" fill="#1f2226" /></svg>
+      <span class="name">Arsenal</span>
+      <span id="state" class="state"></span>
+    </header>
+    <main>
+      <div id="site" class="site"></div>
+      <div id="list" class="list" role="list"></div>
+      <div id="message" class="message" hidden></div>
+    </main>
+    <footer>
+      <button id="open" class="link" type="button">Открыть Arsenal</button>
+      <a class="link" href="guide.html" target="_blank">Перенос из Google</a>
+    </footer>
+    <script src="popup.js"></script>
+  </body>
+</html>

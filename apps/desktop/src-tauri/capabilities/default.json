@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Права главного окна: диалоги выбора файлов и открытие ссылок в браузере",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:default",
+    "core:webview:default",
+    "core:window:default",
+    "dialog:allow-open",
+    "dialog:allow-save",
+    { "identifier": "opener:allow-open-url", "allow": [{ "url": "https://*" }, { "url": "http://*" }] }
+  ]
+}

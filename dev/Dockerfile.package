@@ -1,0 +1,13 @@
+# Сборка установщиков Linux. Старая Ubuntu нужна ради совместимости: glibc 2.35 подходит и более новым системам.
+FROM ubuntu:22.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential ca-certificates curl file git pkg-config rpm xdg-utils desktop-file-utils \
+      libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev \
+ && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL https://nodejs.org/dist/v24.11.1/node-v24.11.1-linux-x64.tar.gz | tar xz -C /usr/local --strip-components=1 \
+ && npm install -g pnpm@10
+ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+# AppImage собирается без FUSE.
+ENV APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1

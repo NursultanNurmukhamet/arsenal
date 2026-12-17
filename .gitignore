@@ -1,0 +1,12 @@
+/target
+node_modules
+dist
+*.kdbx
+*.kdbx.lock
+!tests/fixtures/*.kdbx
+.env
+__pycache__
+.vscode
+/dist/
+apps/desktop/src-tauri/binaries/
+apps/desktop/src-tauri/gen/

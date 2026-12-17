@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Динамический инвентарь: ansible-inventory -i scripts/arsenal-inventory --list
+
+Группу Arsenal можно задать переменной ARSENAL_GROUP, путь к программе - ARSENAL_BIN.
+"""
+import argparse
+import json
+import os
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'plugins', 'plugin_utils'))
+try:
+    import arsenal_cli
+except ImportError:
+    sys.exit('Не найден файл arsenal_cli.py. Не копируйте скрипт отдельно: сделайте на него ссылку (ln -s).')
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Инвентарь Ansible из серверов Arsenal')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--list', action='store_true', help='все серверы и группы (по умолчанию)')
+    mode.add_argument('--host', help='переменные одного сервера')
+    parser.add_argument('--group', default=os.environ.get('ARSENAL_GROUP'), help='только эта группа Arsenal')
+    args = parser.parse_args(arsenal_cli.join_argument(sys.argv[1:], '--host'))
+
+    def wrap(text):
+        return {'__ansible_unsafe': text}
+
+    client = arsenal_cli.Arsenal(timeout=os.environ.get('ARSENAL_TIMEOUT'))
+    if args.host is not None:
+        result = arsenal_cli.guard(client.host_vars(args.host), wrap)
+    else:
+        result, skipped = arsenal_cli.guard_inventory(client.inventory(args.group), wrap)
+        for name in skipped:
+            print('Пропущено имя с разметкой шаблонов: %r' % name, file=sys.stderr)
+    print(json.dumps(result, indent=2, sort_keys=True))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except arsenal_cli.ArsenalError as error:
+        print(error, file=sys.stderr)
+        sys.exit(error.exit_code)

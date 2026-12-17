@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Подставная программа arsenal: команды и коды выхода из docs/api.md. Данные в $FAKE_ARSENAL/state.json."""
+import json
+import os
+import socket
+import struct
+import sys
+import time
+
+HOME = os.environ['FAKE_ARSENAL']
+with open(os.path.join(HOME, 'state.json'), encoding='utf-8') as stream:
+    STATE = json.load(stream)
+with open(os.path.join(HOME, 'calls.jsonl'), 'a', encoding='utf-8') as stream:
+    stream.write(json.dumps({'argv': sys.argv[1:], 'pid': os.getpid(), 'stdin_tty': sys.stdin.isatty()}) + '\n')
+
+
+def fail(code, message):
+    sys.stderr.buffer.write((message + '\n').encode('utf-8'))
+    sys.stderr.flush()
+    sys.exit(code)
+
+
+def out(text):
+    sys.stdout.buffer.write(text.encode('utf-8'))
+    sys.stdout.flush()
+
+
+def parse(args, valued, flags):
+    """Строгий разбор: неизвестное слово с дефиса - ошибка, значение с дефиса - только через `=`."""
+    positional, options = [], {}
+    args = list(args)
+    while args:
+        arg = args.pop(0)
+        if not arg.startswith('-'):
+            positional.append(arg)
+            continue
+        name, eq, value = arg.partition('=')
+        if name in valued:
+            if not eq:
+                if not args or args[0].startswith('-'):
+                    fail(2, 'a value is required for ' + name)
+                value = args.pop(0)
+            options[name] = value
+        elif arg in flags:
+            options[arg] = True
+        else:
+            fail(2, 'unexpected argument ' + arg)
+    return positional, options
+
+
+def find(ref):
+    for entry in STATE['entries']:
+        if ref in (entry['view']['id'], entry['view']['title']):
+            return entry
+    fail(5, 'запись не найдена')
+
+
+def relay():
+    def read(count):
+        data = b''
+        while len(data) < count:
+            part = os.read(0, count - len(data))
+            if not part:
+                return None
+            data += part
+        return data
+
+    def string(data):
+        return struct.pack('>I', len(data)) + data
+
+    upstream = None
+    if STATE.get('real_agent'):
+        upstream = socket.socket(socket.AF_UNIX)
+        upstream.connect(STATE['real_agent'])
+        answers = upstream.makefile('rb')
+
+    while True:
+        head = read(4)
+        if head is None:
+            return
+        body = read(struct.unpack('>I', head)[0])
+        if body is None:
+            return
+        if upstream:
+            upstream.sendall(head + body)
+            reply = answers.read(struct.unpack('>I', answers.read(4))[0])
+        elif body[0] == 11:  # SSH_AGENTC_REQUEST_IDENTITIES
+            reply = b'\x0c' + struct.pack('>I', len(STATE['keys']))
+            for key in STATE['keys']:
+                reply += string(bytes.fromhex(key['blob'])) + string(key['comment'].encode())
+        elif body[0] == 200:  # только для тестов: вернуть то же самое
+            time.sleep(STATE.get('relay_delay', 0))
+            reply = body
+        else:
+            reply = b'\x05'
+        frame = string(reply)
+        while frame:
+            frame = frame[os.write(1, frame):]
+
+
+def main():
+    command, args = sys.argv[1], sys.argv[2:]
+    if STATE.get('sleep'):
+        time.sleep(STATE['sleep'])
+    if STATE.get('exit'):
+        out(STATE.get('stdout', ''))
+        fail(STATE['exit'], STATE.get('stderr', 'ошибка'))
+    if command == 'agent-relay':
+        return relay()
+    if command == 'list':
+        parse(args, ['--kind'], ['--json'])
+        return out(json.dumps([e['view'] for e in STATE['entries']]))
+    if command == 'get':
+        names, options = parse(args, ['--field'], ['--json'])
+        if len(names) != 1:
+            fail(2, 'usage')
+        entry = find(names[0])
+        if '--field' not in options:
+            return out(json.dumps(entry['view'], ensure_ascii=False))
+        if options['--field'] not in entry['values']:
+            fail(5, 'поле не найдено')
+        return out(entry['values'][options['--field']])
+    if command == 'vault-password':
+        names, _options = parse(args, [], [])
+        return out(find(names[0])['values']['Password'])
+    if command == 'inventory':
+        _names, options = parse(args, ['--group', '--host'], ['--list'])
+        hostvars = STATE['inventory']['_meta']['hostvars']
+        if '--host' in options:
+            if options['--host'] not in hostvars:
+                fail(5, 'нет такого сервера')
+            return out(json.dumps(hostvars[options['--host']]))
+        group = options.get('--group')
+        if not group:
+            return out(json.dumps(STATE['inventory'], ensure_ascii=False))
+        if group not in STATE['inventory']:
+            fail(5, 'нет такой группы')
+        hosts = STATE['inventory'][group]['hosts']
+        return out(json.dumps({'_meta': {'hostvars': {h: hostvars[h] for h in hosts}}, group: {'hosts': hosts}}))
+    fail(2, 'unknown command')
+
+
+main()

@@ -1,0 +1,394 @@
+//! Импорт и экспорт поверх arsenal-io: предпросмотр, применение, отмена.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+};
+
+use arsenal_core::{
+    keepass::db::{EntryId, Value as Field},
+    model::{EntryPatch, EntryView, Kind, attr_name},
+    vault::{Vault, write_file_atomic},
+};
+use arsenal_io::{DuplicateIndex, Format, ImportItem, Input, Parsed, Source};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use crate::{
+    app::{App, Caller, args, event, unknown},
+    error::{ApiError, Result},
+};
+
+/// Живёт только в памяти и сбрасывается при блокировке.
+#[derive(Default)]
+pub(crate) struct Transfers {
+    preview: Option<(Uuid, Parsed)>,
+    undo: Option<Undo>,
+}
+
+struct Undo {
+    id: Uuid,
+    added: Vec<Uuid>,
+    /// Объединённая запись, длина её истории до импорта и сразу после него.
+    merged: Vec<(Uuid, usize, usize)>,
+}
+
+impl From<arsenal_io::Error> for ApiError {
+    fn from(e: arsenal_io::Error) -> Self {
+        use arsenal_io::Error::*;
+        match e {
+            Core(e) => e.into(),
+            Io(e) => e.into(),
+            PasswordRequired | WrongPassword => ApiError::new("wrong_key", e.to_string()),
+            Unsupported(_) | UnknownFormat => ApiError::new("unsupported", e.to_string()),
+            _ => ApiError::invalid(e.to_string()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Action {
+    Add,
+    Skip,
+    Merge,
+    Copy,
+}
+
+fn parse(
+    source: Source,
+    path: Option<&Path>,
+    home: &Path,
+    password: Option<&str>,
+    mapping: Option<&BTreeMap<String, String>>,
+) -> Result<Parsed> {
+    let need = || ApiError::invalid("не выбран файл");
+    match source {
+        Source::SshDir => Ok(arsenal_io::parse_ssh_dir(path.unwrap_or(&home.join(".ssh")), password)?),
+        Source::Auto if path.is_some_and(Path::is_dir) => Ok(arsenal_io::parse_ssh_dir(path.ok_or_else(need)?, password)?),
+        Source::Putty if path.is_none() => putty_sessions(),
+        _ => {
+            let default = home.join(".ssh").join("known_hosts");
+            let path = match path {
+                Some(p) => p,
+                None if source == Source::KnownHosts => &default,
+                None => return Err(need()),
+            };
+            if std::fs::metadata(path)?.len() > arsenal_io::MAX_CONTAINER as u64 {
+                return Err(ApiError::invalid("файл слишком большой"));
+            }
+            let bytes = Zeroizing::new(std::fs::read(path)?);
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            Ok(arsenal_io::parse(source, &Input { bytes: &bytes, file_name: &name, password, mapping })?)
+        }
+    }
+}
+
+#[cfg(windows)]
+fn putty_sessions() -> Result<Parsed> {
+    Ok(arsenal_io::parse_putty_sessions(&arsenal_io::read_putty_sessions()?))
+}
+
+#[cfg(not(windows))]
+fn putty_sessions() -> Result<Parsed> {
+    Err(ApiError::new("unsupported", "сессии PuTTY читаются из реестра только в Windows; выберите файл .ppk"))
+}
+
+fn group_for(v: &mut Vault, path: &[String], cache: &mut HashMap<Vec<String>, Uuid>) -> Result<Option<Uuid>> {
+    let mut parent = None;
+    for depth in 1..=path.len() {
+        let key = path[..depth].to_vec();
+        parent = Some(match cache.get(&key) {
+            Some(id) => *id,
+            None => {
+                let root = v.database().root().id().uuid();
+                let under = parent.unwrap_or(root);
+                let same = v.groups().into_iter().find(|g| g.parent == Some(under) && g.name == path[depth - 1]);
+                let id = match same {
+                    Some(g) => g.id,
+                    None => v.add_group(parent, &path[depth - 1])?,
+                };
+                cache.insert(key, id);
+                id
+            }
+        });
+    }
+    Ok(parent)
+}
+
+/// При объединении заполняются только пустые поля: существующие данные импорт не перезаписывает.
+fn fill_gaps(old: &EntryView, new: &EntryPatch) -> EntryPatch {
+    let keep = |have: &str, v: &Option<String>| v.clone().filter(|_| have.is_empty());
+    // Одно и то же имя может быть и обычным полем, и секретом: занято в любом случае.
+    let mut taken: Vec<&str> = old.attrs.keys().chain(&old.secrets).map(|n| attr_name(n)).collect();
+    if !old.notes.is_empty() {
+        taken.push("Notes");
+    }
+    let free = |name: &str| !taken.contains(&attr_name(name));
+    let mut tags = old.tags.clone();
+    tags.extend(new.tags.iter().flatten().cloned());
+    EntryPatch {
+        username: keep(&old.username, &new.username),
+        url: keep(&old.url, &new.url),
+        notes: keep(&old.notes, &new.notes).filter(|_| old.kind != Kind::Note),
+        tags: Some(tags),
+        attrs: new.attrs.iter().filter(|(k, _)| free(k)).map(|(k, v)| (k.clone(), v.clone())).collect(),
+        secrets: new.secrets.iter().filter(|(k, _)| free(k)).map(|(k, v)| (k.clone(), v.clone())).collect(),
+        ..Default::default()
+    }
+}
+
+impl App {
+    pub(crate) fn call_transfer(&self, caller: Caller, method: &str, params: Value) -> Result<Value> {
+        match method {
+            "import.preview" => self.import_preview(params),
+            "import.apply" => self.import_apply(caller, params),
+            "import.undo" => {
+                #[derive(Deserialize)]
+                struct P {
+                    undo: Uuid,
+                }
+                let p: P = args(params)?;
+                let mut g = self.lock();
+                let Some(Undo { added, merged, .. }) = g.transfers.undo.take_if(|u| u.id == p.undo) else {
+                    return Err(ApiError::invalid("этот импорт уже нельзя отменить"));
+                };
+                let (removed, kept) = g.open()?.mutate(|v| {
+                    let (mut n, mut kept) = (0, 0);
+                    for id in &added {
+                        if let Some(mut e) = v.database_mut().entry_mut(EntryId::from(*id)) {
+                            e.track_changes().remove();
+                            n += 1;
+                        }
+                    }
+                    for (id, before, after) in &merged {
+                        // История растёт с начала. Запись, изменённую после импорта, отмена не трогает.
+                        match v.entry(*id) {
+                            Ok(e) if e.history == *after && after > before => v.restore_version(*id, after - before - 1)?,
+                            Ok(_) => kept += 1,
+                            Err(_) => {}
+                        }
+                    }
+                    Ok((n, kept))
+                })?;
+                self.log(&mut g, event(caller, "import_undo", format!("удалено: {removed}")))?;
+                self.emit("entries");
+                Ok(json!({ "removed": removed, "kept": kept }))
+            }
+            "export.run" => self.export(caller, params),
+            _ => Err(unknown(method)),
+        }
+    }
+
+    fn import_preview(&self, params: Value) -> Result<Value> {
+        #[derive(Deserialize)]
+        struct P {
+            source: String,
+            path: Option<PathBuf>,
+            password: Option<Zeroizing<String>>,
+            mapping: Option<BTreeMap<String, String>>,
+        }
+        let p: P = args(params)?;
+        let source = Source::parse(&p.source).ok_or_else(|| ApiError::invalid("неизвестный источник импорта"))?;
+        self.lock().open()?;
+        let password = p.password.as_ref().map(|x| x.as_str()).filter(|x| !x.is_empty());
+        let parsed = parse(source, p.path.as_deref(), &self.host.home()?, password, p.mapping.as_ref())?;
+
+        let mut g = self.lock();
+        let v = &g.open()?.vault;
+        let live: Vec<EntryView> = v.entries().into_iter().filter(|e| !e.trashed).collect();
+        let index = DuplicateIndex::new(&live, arsenal_io::vault_fingerprints(v));
+        let text = |v: &Option<String>| v.clone().unwrap_or_default();
+        let rows: Vec<Value> = parsed
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| {
+                json!({
+                    "index": i, "kind": it.kind, "title": text(&it.patch.title), "username": text(&it.patch.username),
+                    "host": it.patch.attrs.get("host").cloned().unwrap_or_else(|| text(&it.patch.url)),
+                    "secrets": it.patch.secrets.keys().collect::<Vec<_>>(), "duplicate_of": index.find(it), "error": it.error,
+                })
+            })
+            .collect();
+        let token = Uuid::new_v4();
+        let answer = json!({ "token": token, "source": parsed.source.as_str(), "columns": parsed.columns, "rows": rows,
+            "plaintext_source": parsed.plaintext });
+        g.transfers.preview = Some((token, parsed));
+        Ok(answer)
+    }
+
+    fn import_apply(&self, caller: Caller, params: Value) -> Result<Value> {
+        #[derive(Deserialize)]
+        struct Row {
+            index: usize,
+            action: Action,
+        }
+        #[derive(Deserialize)]
+        struct P {
+            token: Uuid,
+            rows: Vec<Row>,
+        }
+        let p: P = args(params)?;
+        let mut g = self.lock();
+        g.open()?;
+        let Some((_, parsed)) = g.transfers.preview.take_if(|x| x.0 == p.token) else {
+            return Err(ApiError::invalid("предпросмотр устарел, выберите файл заново"));
+        };
+        let actions: HashMap<usize, Action> = p.rows.iter().map(|r| (r.index, r.action)).collect();
+        let source = parsed.source.as_str();
+        let live: Vec<EntryView> = g.open()?.vault.entries().into_iter().filter(|e| !e.trashed).collect();
+        let index = DuplicateIndex::new(&live, arsenal_io::vault_fingerprints(&g.open()?.vault));
+
+        let o = g.open()?;
+        let (added, merged, skipped, errors) = o.mutate(|v| {
+            let (mut added, mut merged, mut skipped, mut errors) = (vec![], BTreeMap::new(), 0, vec![]);
+            let mut ids: HashMap<usize, Uuid> = HashMap::new();
+            let mut groups = HashMap::new();
+            for (i, it) in parsed.items.iter().enumerate() {
+                let name = it.patch.title.clone().unwrap_or_default();
+                if let Some(e) = &it.error {
+                    errors.push(format!("{name}: {e}"));
+                    continue;
+                }
+                let duplicate = index.find(it);
+                let action = actions.get(&i).copied().unwrap_or(Action::Skip);
+                let result = match (action, duplicate) {
+                    (Action::Skip, _) => {
+                        skipped += 1;
+                        // Ссылки на пропущенный дубль ведут на уже существующую запись.
+                        if let Some(d) = duplicate {
+                            ids.insert(i, d);
+                        }
+                        continue;
+                    }
+                    (Action::Merge, Some(d)) => {
+                        let before = v.entry(d)?.history;
+                        merged.entry(d).or_insert(before);
+                        merge(v, d, it).map(|_| (d, false))
+                    }
+                    _ => add(v, it, &mut groups).map(|id| (id, true)),
+                };
+                match result {
+                    Ok((id, new)) => {
+                        ids.insert(i, id);
+                        if new {
+                            added.push(id);
+                        }
+                    }
+                    Err(e) => errors.push(format!("{name}: {e}")),
+                }
+            }
+            for (i, it) in parsed.items.iter().enumerate() {
+                let Some(id) = ids.get(&i).filter(|id| added.contains(id)) else { continue };
+                let link = |r: Option<usize>| r.and_then(|r| ids.get(&r)).map(Uuid::to_string);
+                let attrs: BTreeMap<String, String> = [("key", link(it.key_ref)), ("jump", link(it.jump_ref))]
+                    .into_iter()
+                    .filter_map(|(k, v)| Some((k.into(), v?)))
+                    .collect();
+                if !attrs.is_empty() {
+                    v.update_entry(*id, &EntryPatch { attrs, ..Default::default() })?;
+                }
+            }
+            let merged = merged.into_iter().map(|(id, n)| Ok((id, n, v.entry(id)?.history))).collect::<Result<Vec<_>>>()?;
+            Ok((added, merged, skipped, errors))
+        })?;
+        let undo = Uuid::new_v4();
+        let answer = json!({ "added": added.len(), "merged": merged.len(), "skipped": skipped, "errors": errors, "undo": undo });
+        let note = format!("{source}: добавлено {}, объединено {}, пропущено {skipped}", added.len(), merged.len());
+        g.transfers.undo = Some(Undo { id: undo, added, merged });
+        self.log(&mut g, event(caller, "import", note))?;
+        self.emit("entries");
+        Ok(answer)
+    }
+
+    fn export(&self, caller: Caller, params: Value) -> Result<Value> {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct What {
+            all: bool,
+            group: Option<Uuid>,
+            ids: Option<Vec<Uuid>>,
+        }
+        #[derive(Deserialize)]
+        struct P {
+            format: String,
+            path: PathBuf,
+            scope: What,
+            password: Option<Zeroizing<String>>,
+            master_password: Option<Zeroizing<String>>,
+            master_keyfile: Option<PathBuf>,
+        }
+        let p: P = args(params)?;
+        let format = Format::parse(&p.format).ok_or_else(|| ApiError::invalid("неизвестный формат экспорта"))?;
+        let mut g = self.lock();
+        let o = g.open()?;
+        // Открытые секреты выдаются только после повторного ввода мастер-пароля (3.8.3).
+        if format.exposes_secrets() {
+            let keyfile = p.master_keyfile.map(std::fs::read).transpose()?;
+            let ok = p.master_password.is_some_and(|m| o.vault.verify_password(&m, keyfile.as_deref()));
+            if !ok {
+                return Err(ApiError::new("wrong_key", "для открытых форматов нужен мастер-пароль хранилища"));
+            }
+        }
+        let groups = o.vault.groups();
+        let inside = |mut id: Uuid, root: Uuid| loop {
+            if id == root {
+                return true;
+            }
+            match groups.iter().find(|g| g.id == id).and_then(|g| g.parent) {
+                Some(p) => id = p,
+                None => return false,
+            }
+        };
+        let ids: Vec<Uuid> = o
+            .vault
+            .entries()
+            .iter()
+            .filter(|e| !e.trashed)
+            .filter(|e| {
+                p.scope.all
+                    || p.scope.group.is_some_and(|r| inside(e.group, r))
+                    || p.scope.ids.as_ref().is_some_and(|l| l.contains(&e.id))
+            })
+            .map(|e| e.id)
+            .collect();
+        if ids.is_empty() {
+            return Err(ApiError::invalid("нечего экспортировать"));
+        }
+        if p.path == o.vault.path() {
+            return Err(ApiError::invalid("нельзя экспортировать поверх открытого хранилища"));
+        }
+        let password = p.password.as_ref().map(|x| x.as_str()).filter(|x| !x.is_empty());
+        let data = arsenal_io::export(format, &o.vault, &ids, password)?;
+        write_file_atomic(&p.path, &data)?;
+        self.log(&mut g, event(caller, "export", format!("{}: {} записей, {}", p.format, ids.len(), p.path.display())))?;
+        Ok(json!({ "path": p.path, "count": ids.len() }))
+    }
+}
+
+fn attach(v: &mut Vault, id: Uuid, it: &ImportItem) {
+    if let Some(mut e) = v.database_mut().entry_mut(EntryId::from(id)) {
+        for (name, data) in &it.attachments {
+            if e.as_ref().attachment_by_name(name).is_none() {
+                e.add_attachment(name.clone(), Field::protected(data.to_vec()));
+            }
+        }
+    }
+}
+
+fn add(v: &mut Vault, it: &ImportItem, groups: &mut HashMap<Vec<String>, Uuid>) -> Result<Uuid> {
+    let group = group_for(v, &it.group, groups)?;
+    let id = v.add_entry(it.kind, group, &it.patch)?;
+    attach(v, id, it);
+    Ok(id)
+}
+
+fn merge(v: &mut Vault, id: Uuid, it: &ImportItem) -> Result<()> {
+    let old = v.entry(id)?;
+    v.update_entry(id, &fill_gaps(&old, &it.patch))?;
+    attach(v, id, it);
+    Ok(())
+}

@@ -1,0 +1,17 @@
+namespace: arsenal
+name: vault
+version: 0.1.0
+readme: README.md
+authors:
+  - Arsenal
+description: Секреты, инвентарь и ssh-agent из Arsenal для Ansible, в том числе из WSL
+tags:
+  - security
+  - inventory
+  - secrets
+dependencies: {}
+build_ignore:
+  - tests
+  - .gitattributes
+  - .pytest_cache
+  - '*.tar.gz'

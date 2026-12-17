@@ -1,0 +1,5 @@
+{
+  "bundle": {
+    "externalBin": ["binaries/arsenal", "binaries/arsenal-browser-host"]
+  }
+}
