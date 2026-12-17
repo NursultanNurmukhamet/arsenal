@@ -179,7 +179,7 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "arsenal-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arsenal-core",
  "arsenal-io",
@@ -210,7 +210,7 @@ dependencies = [
 
 [[package]]
 name = "arsenal-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arsenal-app",
  "arsenal-core",
@@ -223,7 +223,7 @@ dependencies = [
 
 [[package]]
 name = "arsenal-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -248,7 +248,7 @@ dependencies = [
 
 [[package]]
 name = "arsenal-desktop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arsenal-app",
  "arsenal-core",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "arsenal-io"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes",
  "argon2",
@@ -310,7 +310,7 @@ dependencies = [
 
 [[package]]
 name = "arsenal-platform"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arboard",
  "chacha20poly1305",
