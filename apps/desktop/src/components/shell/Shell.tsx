@@ -1,5 +1,9 @@
+import { ArrowUpCircle } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useT } from "../../lib/i18n";
 import { isBrowse, useStore, type View } from "../../lib/store";
+import { runUpdate } from "../../lib/updater";
+import { Button } from "../ui/controls";
 import { Agents } from "../../screens/Agents";
 import { Ansible } from "../../screens/Ansible";
 import { Audit } from "../../screens/Audit";
@@ -42,6 +46,23 @@ function ScreenFor({ view }: { view: View }) {
   }
 }
 
+/** Полоса сверху, когда вышла новая версия: предлагает обновиться и перезапуститься. */
+function UpdateBanner() {
+  const t = useT();
+  const update = useStore((s) => s.update);
+  const updating = useStore((s) => s.updating);
+  if (!update) return null;
+  return (
+    <div className="flex items-center justify-center gap-3 border-b border-line bg-raised px-4 py-1.5 text-sm">
+      <ArrowUpCircle size={16} className="shrink-0 text-accent" />
+      <span>{t("update.available", { version: update.version })}</span>
+      <Button size="sm" disabled={updating} onClick={() => void runUpdate()}>
+        {t(updating ? "update.installing" : "update.install")}
+      </Button>
+    </div>
+  );
+}
+
 export function Shell() {
   const view = useStore((s) => s.view);
   const selected = useStore((s) => s.selected);
@@ -50,6 +71,7 @@ export function Shell() {
   const width = useWidth();
   return (
     <div className="flex h-full flex-col">
+      <UpdateBanner />
       <div className="relative flex min-h-0 flex-1">
         <Sidebar collapsed={!open || width < 52} />
         <main className="flex min-w-0 flex-1 flex-col">

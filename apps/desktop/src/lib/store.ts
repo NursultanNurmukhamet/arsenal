@@ -166,6 +166,10 @@ interface State extends VaultData {
   loading: boolean;
   /** Какое хранилище предложить на экране входа; "" = форма открытия файла. */
   nextVault: string | null;
+  /** Найденное обновление приложения; null — нет или ещё не проверяли. */
+  update: { version: string } | null;
+  /** Идёт скачивание и установка обновления. */
+  updating: boolean;
 }
 
 export const useStore = create<State>(() => ({
@@ -177,6 +181,8 @@ export const useStore = create<State>(() => ({
   dropping: false,
   loading: false,
   nextVault: null,
+  update: null,
+  updating: false,
 }));
 
 export const get = useStore.getState;

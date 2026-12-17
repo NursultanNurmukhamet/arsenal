@@ -7,6 +7,7 @@ import { HOTKEYS, HOTKEY_IDS, comboOf, hotkey, isUsable, showCombo, type HotkeyI
 import { useT } from "../lib/i18n";
 import { openDialog, setPrefs, toast, useStore } from "../lib/store";
 import type { Settings } from "../lib/types";
+import { checkForUpdate, runUpdate } from "../lib/updater";
 import { Page } from "./Page";
 
 const TABS = ["general", "security", "ssh", "backup", "agents", "browser", "hotkeys", "system"] as const;
@@ -361,6 +362,14 @@ function BrowserExtension() {
 function System() {
   const t = useT();
   const status = useStore((s) => s.status);
+  const update = useStore((s) => s.update);
+  const updating = useStore((s) => s.updating);
+  const [checking, setChecking] = useState(false);
+  const check = async () => {
+    setChecking(true);
+    await checkForUpdate(true);
+    setChecking(false);
+  };
   return (
     <>
       <Section>
@@ -374,6 +383,18 @@ function System() {
           <br />
           {t("settings.offline")}
         </p>
+        <div className="flex items-center gap-3">
+          {update ? (
+            <Button disabled={updating} onClick={() => void runUpdate()}>
+              {t(updating ? "update.installing" : "update.install")}
+            </Button>
+          ) : (
+            <Button variant="ghost" disabled={checking} onClick={() => void check()}>
+              {t(checking ? "update.checking" : "update.check")}
+            </Button>
+          )}
+          {update && <span className="text-sm text-muted">{t("update.available", { version: update.version })}</span>}
+        </div>
         {status?.vault && (
           <Field label={t("settings.vault_path")}>
             <Input mono readOnly value={status.vault} />

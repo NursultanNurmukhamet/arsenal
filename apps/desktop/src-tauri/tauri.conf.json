@@ -27,6 +27,12 @@
       "freezePrototype": true
     }
   },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/NursultanNurmukhamet/arsenal/releases/latest/download/latest.json"],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJDRTA4OTE0NENDRDlDNkYKUldSdm5NMU1GSW5ndklEK3VqZ2xZd3FZM2lsQVJMQUU0U1FkQTIxMndUUDlBWlNhVk5uakl5VXQK"
+    }
+  },
   "bundle": {
     "active": true,
     "targets": ["deb", "rpm", "appimage", "nsis", "dmg"],

@@ -1,5 +1,6 @@
 import { ApiError, api, native } from "./api";
 import { has, lang, tr } from "./i18n";
+import { checkForUpdate } from "./updater";
 import {
   DEFAULT_SETTINGS,
   clearVaultData,
@@ -417,4 +418,5 @@ export async function start() {
   for (const type of ["pointerdown", "keydown", "wheel"]) window.addEventListener(type, onActivity, { passive: true });
   await loadSettings();
   await refreshStatus();
+  void checkForUpdate();
 }
