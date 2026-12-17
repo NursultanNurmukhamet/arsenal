@@ -4,15 +4,15 @@
 
 ## Скачать
 
-Последняя версия — **0.1.1**. Нажмите на файл для своей системы, скачивание начнётся сразу:
+Последняя версия — **0.1.2**. Нажмите на файл для своей системы, скачивание начнётся сразу:
 
 | Система | Файл |
 |---|---|
-| **Windows 10/11** | [Arsenal_0.1.1_x64-setup.exe](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.1/Arsenal_0.1.1_x64-setup.exe) |
-| Debian, Ubuntu | [Arsenal_0.1.1_amd64.deb](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.1/Arsenal_0.1.1_amd64.deb) |
-| Fedora, RHEL | [Arsenal-0.1.1-1.x86_64.rpm](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.1/Arsenal-0.1.1-1.x86_64.rpm) |
-| Другой Linux | [Arsenal_0.1.1_amd64.AppImage](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.1/Arsenal_0.1.1_amd64.AppImage) |
-| macOS (Apple Silicon и Intel) | [Arsenal_0.1.1_universal.dmg](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.1/Arsenal_0.1.1_universal.dmg) |
+| **Windows 10/11** | [Arsenal_0.1.2_x64-setup.exe](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.2/Arsenal_0.1.2_x64-setup.exe) |
+| Debian, Ubuntu | [Arsenal_0.1.2_amd64.deb](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.2/Arsenal_0.1.2_amd64.deb) |
+| Fedora, RHEL | [Arsenal-0.1.2-1.x86_64.rpm](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.2/Arsenal-0.1.2-1.x86_64.rpm) |
+| Другой Linux | [Arsenal_0.1.2_amd64.AppImage](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.2/Arsenal_0.1.2_amd64.AppImage) |
+| macOS (Apple Silicon и Intel) | [Arsenal_0.1.2_universal.dmg](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.2/Arsenal_0.1.2_universal.dmg) |
 
 Все версии — на [странице релизов](https://github.com/NursultanNurmukhamet/arsenal/releases/latest). На Windows при первом запуске возможно окно SmartScreen: «Подробнее» → «Выполнить в любом случае». Дальше приложение обновляется само.
 
