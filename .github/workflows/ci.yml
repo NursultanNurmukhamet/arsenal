@@ -68,4 +68,9 @@ jobs:
         with: { version: 10.34.10 }
       - run: cd apps/desktop && pnpm audit --prod
       - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
-        with: { token: "${{ github.token }}" }
+        with:
+          token: "${{ github.token }}"
+          # Известные пометки «не поддерживается», уязвимостей в них нет, исправленных версий тоже:
+          # chrono приходит с keepass (0543), zvariant и zbus_names — с плагинами Tauri 2 (0370–0372).
+          # Убрать, когда keepass и плагины обновятся. Всё новое по-прежнему роняет проверку.
+          ignore: RUSTSEC-2026-0543,RUSTSEC-2026-0370,RUSTSEC-2026-0371,RUSTSEC-2026-0372
