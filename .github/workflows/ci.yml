@@ -1,6 +1,9 @@
 name: ci
-# Запускается вручную: минуты Actions в приватном репозитории ограничены. Сборка для Mac в macos.yml.
+# Проверки при каждой отправке в main. Для открытого репозитория минуты Actions бесплатны.
+# Тесты и сборка для Mac в macos.yml, выпуск релиза в release.yml.
 on:
+  push: { branches: [main] }
+  pull_request:
   workflow_dispatch:
 permissions: { contents: read }
 concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: true }
@@ -27,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     defaults: { run: { shell: bash } }
     steps:

@@ -50,7 +50,7 @@ docker build -t arsenal-dev -f dev/Dockerfile dev
 | `pnpm --dir apps/desktop dev` | интерфейс в браузере с демонстрационными данными |
 | `pnpm --dir apps/desktop test` | тесты интерфейса |
 
-Без Docker на Windows и macOS установщик собирает `dev/package.sh`. Универсальный `.dmg` для Apple Silicon и Intel собирает `dev/package-macos.sh`, на GitHub его запускает `macos.yml`. Нужны Rust, Node 24, pnpm 10 и средства сборки C++.
+Без Docker на Windows и macOS установщик собирает `dev/package.sh`. Универсальный `.dmg` для Apple Silicon и Intel собирает `dev/package-macos.sh`, на GitHub его запускает `macos.yml`. Установщики для всех систем и релиз собирает `release.yml` по метке `v*`. Нужны Rust, Node 24, pnpm 10 и средства сборки C++.
 
 Демонстрационное хранилище: `cargo run -p arsenal-app --example demo -- ПАПКА`, затем запуск приложения с `ARSENAL_DATA_DIR=ПАПКА`.
 
