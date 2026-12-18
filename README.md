@@ -1,75 +1,90 @@
+<p align="center"><img src="promo/logo/arsenal-icon-1024.png" width="96" alt="Arsenal"></p>
+
 # Arsenal
 
-Локальное приложение для хранения секретов и SSH-ключей. Данные лежат в одном файле `.kdbx`, который открывает и KeePassXC. Облака и телеметрии нет.
+**English** · [Русский](README.ru.md)
 
-## Скачать
+A local desktop manager for secrets and SSH keys. Everything lives in a single `.kdbx` file that KeePassXC can open too. No cloud, no account, no telemetry.
 
-Последняя версия — **0.1.2**. Нажмите на файл для своей системы, скачивание начнётся сразу:
+[![CI](https://github.com/NursultanNurmukhamet/arsenal/actions/workflows/ci.yml/badge.svg)](https://github.com/NursultanNurmukhamet/arsenal/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/NursultanNurmukhamet/arsenal)](https://github.com/NursultanNurmukhamet/arsenal/releases/latest)
+[![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 
-| Система | Файл |
+![Library of servers, keys and passwords](promo/1-library.png)
+
+## Why
+
+Server access tends to be scattered: keys in `~/.ssh`, passwords in a browser, tokens in a notes file, and now AI agents that want all of them. Arsenal keeps these in one encrypted file on your machine and lets tools use a secret without handing it over.
+
+## Features
+
+- **Servers and SSH.** Connect in one click. Keys are served by a built-in ssh-agent: in memory only, for a limited time, never written to disk.
+- **AI agents without the secrets.** Claude, Cursor and other MCP clients can run commands on your servers or call an API on your behalf. Arsenal performs the request and inserts the credential itself; the agent never sees it. Every permission is per entry, time-limited, logged, and anything that changes data needs your approval.
+- **Ansible.** Inventory, vault passwords and lookups come straight from Arsenal. No key files or plaintext vault passwords on disk.
+- **2FA codes, version history, groups.** TOTP in the entry card, every change kept and reversible.
+- **Browser extension.** Fills passwords from Arsenal, only on an exact address match and a real user action.
+- **Import.** KeePass, Bitwarden, 1Password, LastPass, browsers, `~/.ssh`, PuTTY, Ansible, `.env`, and CI/CD variables straight from GitLab.
+- **Open format.** Standard KDBX 4 with Argon2id. Your data is not locked into this app.
+
+| AI agent permissions per entry | 2FA codes |
+|---|---|
+| ![AI access](promo/4-ai-access.png) | ![TOTP](promo/2-totp.png) |
+
+The interface is available in English and Russian (screenshots show the Russian one).
+
+## Download
+
+Latest version: **0.1.2**. Click the file for your system:
+
+| System | File |
 |---|---|
 | **Windows 10/11** | [Arsenal_0.1.2_x64-setup.exe](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.2/Arsenal_0.1.2_x64-setup.exe) |
 | Debian, Ubuntu | [Arsenal_0.1.2_amd64.deb](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.2/Arsenal_0.1.2_amd64.deb) |
 | Fedora, RHEL | [Arsenal-0.1.2-1.x86_64.rpm](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.2/Arsenal-0.1.2-1.x86_64.rpm) |
-| Другой Linux | [Arsenal_0.1.2_amd64.AppImage](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.2/Arsenal_0.1.2_amd64.AppImage) |
-| macOS (Apple Silicon и Intel) | [Arsenal_0.1.2_universal.dmg](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.2/Arsenal_0.1.2_universal.dmg) |
+| Other Linux | [Arsenal_0.1.2_amd64.AppImage](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.2/Arsenal_0.1.2_amd64.AppImage) |
+| macOS (Apple Silicon and Intel) | [Arsenal_0.1.2_universal.dmg](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.2/Arsenal_0.1.2_universal.dmg) |
 
-Все версии — на [странице релизов](https://github.com/NursultanNurmukhamet/arsenal/releases/latest). На Windows при первом запуске возможно окно SmartScreen: «Подробнее» → «Выполнить в любом случае». Дальше приложение обновляется само.
+All builds are produced by GitHub Actions from this repository; checksums are in `SHA256SUMS` on the [releases page](https://github.com/NursultanNurmukhamet/arsenal/releases/latest). The app updates itself afterwards.
 
-## Возможности
+Builds are **not code-signed yet**. Windows SmartScreen may warn on first run ("More info" → "Run anyway"); on macOS use System Settings → Privacy & Security → "Open Anyway". The macOS build is experimental.
 
-- Библиотека серверов, ключей, паролей и токенов, подключение по SSH одной кнопкой.
-- Собственный ssh-agent: ключи только в памяти, на ограниченное время.
-- Ansible берёт инвентарь и секреты из Arsenal, файлов с ключами нет.
-- Агенты ИИ выполняют команды на серверах через MCP с подтверждением владельца и не видят ключей.
-- Импорт из KeePass, Bitwarden, 1Password, LastPass, браузеров, `~/.ssh`, PuTTY и Ansible.
+## Security
 
-## Документы
+- The threat model, what is and is not protected, and known limitations are written down in [docs/security.md](docs/security.md) (Russian).
+- Found a vulnerability? Please report it privately: see [SECURITY.md](SECURITY.md).
+- Version 0.1.2 includes fixes from an application security review of 0.1.1.
 
-| Документ | О чём |
+## Documentation
+
+Most documentation is currently in Russian; translations are welcome.
+
+| Document | About |
 |---|---|
-| [Руководство](docs/guide.md) | работа с приложением, восстановление доступа |
-| [Агенты ИИ](docs/ai-agents.md) | подключение, права, белый список |
-| [Ansible](integrations/ansible/README.md) | плагины, инвентарь, WSL |
-| [Безопасность](docs/security.md) | модель угроз, что защищено и что нет |
-| [Состояние](docs/status.md) | что готово, что не проверено, ограничения по системам |
-| [Внутренний API](docs/api.md) | методы ядра, команды `arsenal`, коды выхода |
-| [ТЗ 1.2](docs/ТЗ_Arsenal_v1.2.md) | требования |
+| [Guide](docs/guide.md) | using the app, recovering access |
+| [AI agents](docs/ai-agents.md) | connecting, permissions, allow-list |
+| [Ansible](integrations/ansible/README.md) | plugins, inventory, WSL |
+| [Security](docs/security.md) | threat model |
+| [Status](docs/status.md) | what is done, what is untested, per-OS limitations |
+| [Internal API](docs/api.md) | core methods, the `arsenal` CLI, exit codes |
 
-## Устройство
+## Building
 
-| Папка | Содержимое |
-|---|---|
-| `crates/arsenal-core` | хранилище KDBX, ssh-agent, ключи, канал между процессами |
-| `crates/arsenal-io` | импорт и экспорт |
-| `crates/arsenal-app` | сессия, журнал, SSH, MCP, правила агентов |
-| `crates/arsenal-platform` | буфер обмена, терминалы, быстрая разблокировка, блокировка экрана |
-| `crates/arsenal-cli` | команда `arsenal` |
-| `apps/desktop` | интерфейс (React) и окно (Tauri 2) |
-| `integrations/ansible` | коллекция `arsenal.vault` и скрипты |
+Rust core, React interface, Tauri 2 window. You need Docker: builds and tests run in a Linux container.
 
-## Разработка
-
-Нужен Docker: сборка и тесты идут в Linux-контейнере.
-
-```powershell
+```sh
 docker build -t arsenal-dev -f dev/Dockerfile dev
+dev/test.sh --workspace                 # all Rust tests, including scenarios with a real sshd
+pnpm --dir apps/desktop dev             # interface in a browser with demo data
+pnpm --dir apps/desktop test            # interface tests
+dev/package-linux.sh                    # .deb, .rpm, .AppImage into dist/
 ```
 
-| Команда (в Git Bash) | Что делает |
-|---|---|
-| `dev/test.sh --workspace` | все тесты Rust, включая сценарии с настоящим sshd |
-| `dev/run.sh dev/secret-service-test.sh` | быстрая разблокировка и D-Bus |
-| `dev/package-linux.sh` | установщики `.deb`, `.rpm`, `.AppImage` в папку `dist` |
-| `dev/package-windows.sh` | установщик `.exe` в папку `dist` (сборка MinGW) |
-| `dev/package-test.sh` | установка пакетов в чистые Debian, Ubuntu и Fedora |
-| `pnpm --dir apps/desktop dev` | интерфейс в браузере с демонстрационными данными |
-| `pnpm --dir apps/desktop test` | тесты интерфейса |
+More commands and the layout of the workspace are in the [Russian README](README.ru.md#разработка).
 
-Без Docker на Windows и macOS установщик собирает `dev/package.sh`. Универсальный `.dmg` для Apple Silicon и Intel собирает `dev/package-macos.sh`, на GitHub его запускает `macos.yml`. Установщики для всех систем и релиз собирает `release.yml` по метке `v*`. Нужны Rust, Node 24, pnpm 10 и средства сборки C++.
+## Contributing
 
-Демонстрационное хранилище: `cargo run -p arsenal-app --example demo -- ПАПКА`, затем запуск приложения с `ARSENAL_DATA_DIR=ПАПКА`.
+Bug reports, ideas and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Good places to start are translations of the documentation, importers for other password managers, and testing on macOS.
 
-## Лицензия
+## License
 
-Arsenal распространяется под [GNU GPL v3](LICENSE) или любой более поздней версией. Программу можно свободно использовать, изучать, менять и распространять; изменённые версии тоже должны оставаться открытыми под GPL.
+[GNU GPL v3](LICENSE) or later.

@@ -1,0 +1,25 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problem? Do not file it here, see SECURITY.md.
+        Never paste real passwords, keys or tokens.
+  - type: input
+    id: version
+    attributes: { label: Arsenal version, placeholder: "0.1.2" }
+    validations: { required: true }
+  - type: dropdown
+    id: os
+    attributes:
+      label: System
+      options: [Windows, Linux, macOS]
+    validations: { required: true }
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Steps to reproduce, what you expected, what you saw. English or Russian.
+    validations: { required: true }
