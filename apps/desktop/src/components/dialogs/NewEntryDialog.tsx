@@ -33,7 +33,7 @@ function FieldInput({ spec, value, onValue }: { spec: FieldSpec; value: string; 
     );
   }
   return (
-    <Field label={label} className={spec.source === "url" ? "col-span-2" : undefined}>
+    <Field label={label} className={spec.source === "url" || spec.source === "attr:urls" ? "col-span-2" : undefined}>
       <Input mono={spec.mono} value={value} options={spec.options} placeholder={spec.placeholder} onChange={(e) => onValue(e.target.value)} />
     </Field>
   );

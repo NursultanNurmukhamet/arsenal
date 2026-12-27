@@ -237,6 +237,7 @@
   "field.password": "Пароль",
   "field.passphrase": "Парольная фраза",
   "field.url": "Ссылка",
+  "field.urls": "Ещё адреса",
   "field.env": "Окружение",
   "field.os": "ОС",
   "field.provider": "Провайдер",

@@ -60,6 +60,7 @@ export const SCHEMA: Record<Kind, FieldSpec[]> = {
     { source: "username", label: "field.login", mono: true },
     PASSWORD,
     { source: "url", label: "field.url", placeholder: "https://example.com" },
+    { source: "attr:urls", label: "field.urls", mono: true, placeholder: "jira.example.com, wiki.example.com" },
   ],
   token: [
     { source: "attr:service", label: "field.service" },

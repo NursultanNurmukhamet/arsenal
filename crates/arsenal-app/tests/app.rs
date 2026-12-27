@@ -652,6 +652,41 @@ async fn browser_gets_only_matching_logins() {
         "invalid"
     );
 
+    // Одна учётная запись на несколько сайтов: дополнительные адреса проверяются так же строго.
+    let ldap = f
+        .add(
+            "password",
+            "LDAP",
+            json!({ "urls": "https://jira.corp.example, wiki.corp.example\nhttp://10.20.30.40:8080" }),
+            json!({ "Password": "ldap-pass" }),
+        )
+        .await;
+    f.ok("entries.update", json!({ "id": ldap, "patch": { "url": "https://gitlab.corp.example", "username": "anna" } })).await;
+    for page in [
+        "https://gitlab.corp.example/",
+        "https://jira.corp.example/login",
+        "https://wiki.corp.example/",
+        "http://10.20.30.40:8080/",
+    ] {
+        let list = b("browser.logins", json!({ "url": page })).await.unwrap();
+        assert_eq!(list.as_array().unwrap().iter().filter(|e| e["title"] == "LDAP").count(), 1, "{page}");
+        assert_eq!(b("browser.fill", json!({ "id": ldap, "url": page })).await.unwrap()["password"], "ldap-pass", "{page}");
+    }
+    for page in
+        ["http://jira.corp.example/", "https://sub.jira.corp.example/", "https://corp.example/", "http://10.20.30.40:8081/"]
+    {
+        assert_eq!(b("browser.fill", json!({ "id": ldap, "url": page })).await.unwrap_err().code, "denied", "{page}");
+    }
+    // Новый пароль со страницы дополнительного адреса обновляет ту же запись, а не создаёт копию.
+    let saved = b("browser.save", json!({ "url": "https://jira.corp.example/", "username": "anna", "password": "ldap-2" }))
+        .await
+        .unwrap();
+    assert_eq!((saved["status"].as_str(), saved["id"].as_str()), (Some("updated"), Some(ldap.as_str())));
+    assert_eq!(
+        b("browser.fill", json!({ "id": ldap, "url": "https://wiki.corp.example/" })).await.unwrap()["password"],
+        "ldap-2"
+    );
+
     let log = f.ok("audit.list", json!({ "limit": 100 })).await.to_string();
     assert!(log.contains("browser_fill") && log.contains("browser_save") && !log.contains("gh-pass"));
 

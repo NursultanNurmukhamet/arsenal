@@ -201,7 +201,7 @@ impl App {
                     .vault
                     .entries()
                     .into_iter()
-                    .filter(|e| !e.trashed && browser::matches(&e.url, &p.url) && (has(e, "Password") || has(e, totp::FIELD)))
+                    .filter(|e| !e.trashed && browser::entry_matches(e, &p.url) && (has(e, "Password") || has(e, totp::FIELD)))
                     .map(|e| {
                         json!({
                             "id": e.id,
@@ -224,7 +224,7 @@ impl App {
                 let mut g = self.lock();
                 let o = g.open()?;
                 let e = o.vault.entry(p.id)?;
-                if e.trashed || !browser::matches(&e.url, &p.url) {
+                if e.trashed || !browser::entry_matches(&e, &p.url) {
                     return Err(ApiError::denied("адрес страницы не совпадает с адресом записи"));
                 }
                 let password = has(&e, "Password").then(|| o.vault.secret(e.id, "Password")).transpose()?;
@@ -251,7 +251,7 @@ impl App {
                 let seconds = g.store.local.settings.clipboard_seconds;
                 let o = g.open()?;
                 let e = o.vault.entry(p.id)?;
-                if e.trashed || !browser::matches(&e.url, &p.url) {
+                if e.trashed || !browser::entry_matches(&e, &p.url) {
                     return Err(ApiError::denied("адрес страницы не совпадает с адресом записи"));
                 }
                 let code = Totp::parse(&o.vault.secret(e.id, totp::FIELD)?).map_err(|x| ApiError::invalid(x.0))?.now();
@@ -289,7 +289,10 @@ impl App {
                 }
                 // Запись домена выше (`*.example.com`) страница поддомена не перезаписывает: создаётся новая.
                 let same = o.vault.entries().into_iter().find(|e| {
-                    !e.trashed && e.kind == Kind::Password && e.username == p.username && browser::matches_exactly(&e.url, &p.url)
+                    !e.trashed
+                        && e.kind == Kind::Password
+                        && e.username == p.username
+                        && browser::entry_matches_exactly(e, &p.url)
                 });
                 let (id, status) = match same {
                     Some(e)

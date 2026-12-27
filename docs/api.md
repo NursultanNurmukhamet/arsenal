@@ -279,7 +279,7 @@ arsenal --quick-search
 | Метод | Параметры | Ответ |
 |---|---|---|
 | `browser.status` | | `{state}`: `unlocked`, `locked` или `no_vault` |
-| `browser.logins` | `{url}` | `[{id, title, username, password: bool, totp: bool}]`, без секретов; записи с паролем или кодом 2FA, адрес которых совпадает |
+| `browser.logins` | `{url}` | `[{id, title, username, password: bool, totp: bool}]`, без секретов; записи с паролем или кодом 2FA, у которых совпадает основной адрес или один из дополнительных (поле `urls`: через запятую, пробел или с новой строки; поля `KP2A_URL*` из KeePassXC) |
 | `browser.fill` | `{id, url}` | `{username, password?, totp?}`; `denied`, если адрес записи не совпадает со страницей. Журнал `browser_fill` |
 | `browser.copy_totp` | `{id, url}` | код 2FA в буфер обмена, очищается как пароль; `{clears_in, remaining}`. Журнал `browser_totp` |
 | `browser.save` | `{url, username, password, title?, dry_run?}` | `{id, status}`: `same` (ничего не изменилось), `updated` (новый пароль, старый в истории), `created` (новая запись с адресом без пути и параметров). С `dry_run` только `status` и `title`, без записи. Журнал `browser_save` |

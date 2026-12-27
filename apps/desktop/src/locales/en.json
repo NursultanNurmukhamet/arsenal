@@ -217,6 +217,7 @@
   "field.password": "Password",
   "field.passphrase": "Passphrase",
   "field.url": "URL",
+  "field.urls": "More addresses",
   "field.env": "Environment",
   "field.os": "OS",
   "field.provider": "Provider",
