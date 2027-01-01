@@ -9,7 +9,7 @@ body:
         Never paste real passwords, keys or tokens.
   - type: input
     id: version
-    attributes: { label: Arsenal version, placeholder: "0.1.2" }
+    attributes: { label: Arsenal version, placeholder: "0.1.3" }
     validations: { required: true }
   - type: dropdown
     id: os

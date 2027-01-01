@@ -34,15 +34,15 @@ The interface is available in English and Russian (screenshots show the Russian 
 
 ## Download
 
-Latest version: **0.1.2**. Click the file for your system:
+Latest version: **0.1.3**. Click the file for your system:
 
 | System | File |
 |---|---|
-| **Windows 10/11** | [Arsenal_0.1.2_x64-setup.exe](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.2/Arsenal_0.1.2_x64-setup.exe) |
-| Debian, Ubuntu | [Arsenal_0.1.2_amd64.deb](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.2/Arsenal_0.1.2_amd64.deb) |
-| Fedora, RHEL | [Arsenal-0.1.2-1.x86_64.rpm](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.2/Arsenal-0.1.2-1.x86_64.rpm) |
-| Other Linux | [Arsenal_0.1.2_amd64.AppImage](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.2/Arsenal_0.1.2_amd64.AppImage) |
-| macOS (Apple Silicon and Intel) | [Arsenal_0.1.2_universal.dmg](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.2/Arsenal_0.1.2_universal.dmg) |
+| **Windows 10/11** | [Arsenal_0.1.3_x64-setup.exe](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.3/Arsenal_0.1.3_x64-setup.exe) |
+| Debian, Ubuntu | [Arsenal_0.1.3_amd64.deb](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.3/Arsenal_0.1.3_amd64.deb) |
+| Fedora, RHEL | [Arsenal-0.1.3-1.x86_64.rpm](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.3/Arsenal-0.1.3-1.x86_64.rpm) |
+| Other Linux | [Arsenal_0.1.3_amd64.AppImage](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.3/Arsenal_0.1.3_amd64.AppImage) |
+| macOS (Apple Silicon and Intel) | [Arsenal_0.1.3_universal.dmg](https://github.com/NursultanNurmukhamet/arsenal/releases/download/v0.1.3/Arsenal_0.1.3_universal.dmg) |
 
 All builds are produced by GitHub Actions from this repository; checksums are in `SHA256SUMS` on the [releases page](https://github.com/NursultanNurmukhamet/arsenal/releases/latest). The app updates itself afterwards.
 
@@ -52,7 +52,7 @@ Builds are **not code-signed yet**. Windows SmartScreen may warn on first run ("
 
 - The threat model, what is and is not protected, and known limitations are written down in [docs/security.md](docs/security.md) (Russian).
 - Found a vulnerability? Please report it privately: see [SECURITY.md](SECURITY.md).
-- Version 0.1.2 includes fixes from an application security review of 0.1.1.
+- Version 0.1.2 and later include fixes from an application security review of 0.1.1.
 
 ## Documentation
 

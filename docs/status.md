@@ -23,7 +23,7 @@
 ## Не проверено
 
 - Windows: запуск, трей, буфер обмена, Windows Hello, чтение сессий PuTTY, проверка владельца канала, Windows Terminal, WSL.
-- macOS: сборка целиком, запуск, Touch ID. Для Touch ID нужна подписанная сборка.
+- macOS: вход по Touch ID проверен вручную на одном Mac с Apple Silicon (сборка без подписи Apple); на Intel и на Mac без Touch ID не проверялся. Создание ключа в Secure Enclave покрыто тестом (`ARSENAL_SECURE_ENCLAVE=1`).
 - Настоящие файлы экспорта Bitwarden, 1Password, LastPass и браузеров: использовались составленные по описанию форматов примеры.
 - Расширение браузера целиком в настоящем Chrome, Edge или Firefox (загрузка, `arsenal browser install`, связь с работающим Arsenal).
 - YubiKey: поддержка в библиотеке есть, но без устройства не включалась.

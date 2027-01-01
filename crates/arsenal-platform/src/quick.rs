@@ -1,7 +1,7 @@
 //! Быстрая разблокировка (3.6.3).
 //!
 //! Пароль лежит в файле, зашифрованном ключом, который выдаёт система. В Windows ключ получается из подписи
-//! Windows Hello, в macOS хранится в Keychain с требованием присутствия пользователя, в Linux в Secret Service
+//! Windows Hello, в macOS выдаётся чипом Secure Enclave после Touch ID или пароля Mac, в Linux лежит в Secret Service
 //! (там привязки к биометрии нет, поэтому функция по умолчанию выключена).
 
 use std::{
@@ -43,6 +43,11 @@ impl QuickUnlock {
         self.dir.join(format!("{}.bin", Self::id(vault)))
     }
 
+    /// Данные системного ключа, если система хранит их не у себя (macOS).
+    fn key_file(&self, vault: &Path) -> PathBuf {
+        self.dir.join(format!("{}.key", Self::id(vault)))
+    }
+
     /// Причина недоступности или `None`.
     pub fn problem(&self) -> Option<String> {
         // Состояние спрашивают часто, а проверка обращается к системной службе.
@@ -62,22 +67,23 @@ impl QuickUnlock {
     pub fn store(&self, vault: &Path, secret: &[u8]) -> Result<()> {
         let mut salt = [0u8; SALT];
         rand::rng().fill_bytes(&mut salt);
-        let id = Self::id(vault);
-        let root = on_thread(move || imp::create(&id, &salt))??;
-        let data = seal(&root, &salt, secret)?;
+        let (id, key) = (Self::id(vault), self.key_file(vault));
         std::fs::create_dir_all(&self.dir).map_err(text)?;
+        let root = on_thread(move || imp::create(&id, &salt, &key))??;
+        let data = seal(&root, &salt, secret)?;
         write_private(&self.file(vault), &data).map_err(text)
     }
 
     pub fn load(&self, vault: &Path) -> Result<Zeroizing<Vec<u8>>> {
         let data = std::fs::read(self.file(vault)).map_err(|_| "быстрая разблокировка не настроена".to_owned())?;
         let salt: [u8; SALT] = data.get(..SALT).and_then(|s| s.try_into().ok()).ok_or("файл повреждён")?;
-        let id = Self::id(vault);
-        let root = on_thread(move || imp::load(&id, &salt))??;
+        let (id, key) = (Self::id(vault), self.key_file(vault));
+        let root = on_thread(move || imp::load(&id, &salt, &key))??;
         open(&root, &data)
     }
 
     pub fn delete(&self, vault: &Path) {
+        let _ = std::fs::remove_file(self.key_file(vault));
         if std::fs::remove_file(self.file(vault)).is_ok() {
             let id = Self::id(vault);
             let _ = on_thread(move || imp::delete(&id));
@@ -160,7 +166,7 @@ mod imp {
         Ok(Zeroizing::new(out.to_vec()))
     }
 
-    pub fn create(id: &str, salt: &[u8]) -> Result<Root> {
+    pub fn create(id: &str, salt: &[u8], _key: &std::path::Path) -> Result<Root> {
         let op = KeyCredentialManager::RequestCreateAsync(&name(id), KeyCredentialCreationOption::ReplaceExisting);
         let r = op.and_then(|o| o.join()).map_err(text)?;
         if r.Status().map_err(text)? != KeyCredentialStatus::Success {
@@ -169,7 +175,7 @@ mod imp {
         sign(&r.Credential().map_err(text)?, salt)
     }
 
-    pub fn load(id: &str, salt: &[u8]) -> Result<Root> {
+    pub fn load(id: &str, salt: &[u8], _key: &std::path::Path) -> Result<Root> {
         let r = KeyCredentialManager::OpenAsync(&name(id)).and_then(|o| o.join()).map_err(text)?;
         if r.Status().map_err(text)? != KeyCredentialStatus::Success {
             return Err("ключ Windows Hello не найден".into());
@@ -184,42 +190,112 @@ mod imp {
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use rand::Rng;
-    use security_framework::passwords::{
-        AccessControlOptions, PasswordOptions, delete_generic_password_options, generic_password, set_generic_password_options,
-    };
+    //! Ключ живёт в Secure Enclave (`macos/enclave.swift`). Keychain не нужен, поэтому подпись сборки не требуется.
+    //! В файле рядом лежат ключ чипа в зашифрованном виде (расшифровать его может только этот чип) и одноразовый
+    //! открытый ключ. Секрет из них получается только после Touch ID или пароля Mac.
+
+    use std::path::Path;
+
     use zeroize::Zeroizing;
 
-    use super::Root;
+    use super::{Root, write_private};
     use crate::{Result, text};
 
-    fn options(id: &str) -> PasswordOptions {
-        let mut o = PasswordOptions::new_generic_password("kz.arsenal.desktop.quick", id);
-        o.use_protected_keychain();
-        o
+    const SECRET: usize = 32;
+    /// Несжатая точка P-256.
+    const PEER: usize = 65;
+    const KEY_MAX: usize = 4096;
+
+    unsafe extern "C" {
+        fn arsenal_enclave_problem() -> i32;
+        fn arsenal_enclave_create(
+            key: *mut u8,
+            key_cap: usize,
+            key_len: *mut usize,
+            peer: *mut u8,
+            peer_cap: usize,
+            peer_len: *mut usize,
+            secret: *mut u8,
+            secret_cap: usize,
+            secret_len: *mut usize,
+        ) -> i32;
+        fn arsenal_enclave_load(
+            key: *const u8,
+            key_len: usize,
+            peer: *const u8,
+            peer_len: usize,
+            secret: *mut u8,
+            secret_cap: usize,
+            secret_len: *mut usize,
+        ) -> i32;
+    }
+
+    fn error(code: i32) -> String {
+        match code {
+            1 => "вход по Touch ID отменён",
+            2 => "Touch ID и пароль Mac недоступны на этом компьютере",
+            _ => "ключ быстрой разблокировки не подошёл, введите мастер-пароль и включите её заново",
+        }
+        .to_owned()
     }
 
     pub fn problem() -> Option<String> {
-        None
+        // SAFETY: функция без аргументов, возвращает код.
+        let code = unsafe { arsenal_enclave_problem() };
+        (code != 0).then(|| error(2))
     }
 
-    pub fn create(id: &str, _salt: &[u8]) -> Result<Root> {
-        let mut root = Zeroizing::new(vec![0u8; 32]);
-        rand::rng().fill_bytes(&mut root);
-        delete(id);
-        let mut o = options(id);
-        o.set_access_control_options(AccessControlOptions::USER_PRESENCE);
-        set_generic_password_options(&root, o).map_err(|e| format!("Keychain недоступен (нужна подписанная сборка): {e}"))?;
-        Ok(root)
+    pub fn create(_id: &str, _salt: &[u8], file: &Path) -> Result<Root> {
+        let (mut key, mut peer) = (vec![0u8; KEY_MAX], [0u8; PEER]);
+        let mut secret = Zeroizing::new(vec![0u8; SECRET]);
+        let (mut key_len, mut peer_len, mut secret_len) = (0usize, 0usize, 0usize);
+        // SAFETY: каждый указатель ведёт в буфер указанной длины, длины записываются в живые переменные.
+        let code = unsafe {
+            arsenal_enclave_create(
+                key.as_mut_ptr(),
+                key.len(),
+                &mut key_len,
+                peer.as_mut_ptr(),
+                peer.len(),
+                &mut peer_len,
+                secret.as_mut_ptr(),
+                secret.len(),
+                &mut secret_len,
+            )
+        };
+        if code != 0 || peer_len != PEER || secret_len != SECRET || key_len == 0 || key_len > KEY_MAX {
+            return Err(if code == 2 { error(2) } else { "Secure Enclave не создал ключ".into() });
+        }
+        write_private(file, &[peer.as_slice(), &key[..key_len]].concat()).map_err(text)?;
+        Ok(secret)
     }
 
-    pub fn load(id: &str, _salt: &[u8]) -> Result<Root> {
-        generic_password(options(id)).map(Zeroizing::new).map_err(text)
+    pub fn load(_id: &str, _salt: &[u8], file: &Path) -> Result<Root> {
+        let data = std::fs::read(file).map_err(|_| "быстрая разблокировка не настроена".to_owned())?;
+        let (peer, key) =
+            data.split_at_checked(PEER).filter(|(_, k)| !k.is_empty() && k.len() <= KEY_MAX).ok_or("файл повреждён")?;
+        let mut secret = Zeroizing::new(vec![0u8; SECRET]);
+        let mut secret_len = 0usize;
+        // SAFETY: указатели ведут в срезы указанной длины, длина секрета записывается в живую переменную.
+        let code = unsafe {
+            arsenal_enclave_load(
+                key.as_ptr(),
+                key.len(),
+                peer.as_ptr(),
+                peer.len(),
+                secret.as_mut_ptr(),
+                secret.len(),
+                &mut secret_len,
+            )
+        };
+        if code != 0 || secret_len != SECRET {
+            return Err(error(if code == 0 { 3 } else { code }));
+        }
+        Ok(secret)
     }
 
-    pub fn delete(id: &str) {
-        let _ = delete_generic_password_options(options(id));
-    }
+    /// Ключ чипа нигде, кроме файла, не хранится: файл удаляет вызывающий.
+    pub fn delete(_id: &str) {}
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -245,7 +321,7 @@ mod imp {
         connect().and_then(|s| s.get_default_collection().map(drop).map_err(text)).err()
     }
 
-    pub fn create(id: &str, _salt: &[u8]) -> Result<Root> {
+    pub fn create(id: &str, _salt: &[u8], _key: &std::path::Path) -> Result<Root> {
         let mut root = Zeroizing::new(vec![0u8; 32]);
         rand::rng().fill_bytes(&mut root);
         let s = connect()?;
@@ -257,7 +333,7 @@ mod imp {
         Ok(root)
     }
 
-    pub fn load(id: &str, _salt: &[u8]) -> Result<Root> {
+    pub fn load(id: &str, _salt: &[u8], _key: &std::path::Path) -> Result<Root> {
         let s = connect()?;
         let found = s.search_items(attrs(id)).map_err(text)?;
         let item = found.unlocked.first().or(found.locked.first()).ok_or("ключ не найден в службе паролей")?;
@@ -289,6 +365,27 @@ mod tests {
         bad[0] ^= 1;
         assert!(open(b"root key", &bad).is_err());
         assert!(open(b"root key", &data[..10]).is_err());
+    }
+
+    /// Только на Mac с Secure Enclave. Создание ключа подтверждения не просит, чтение просит, поэтому его здесь нет.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn secure_enclave_key() {
+        if std::env::var_os("ARSENAL_SECURE_ENCLAVE").is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let q = QuickUnlock::new(dir.path().to_path_buf());
+        let vault = Path::new("/tmp/x.kdbx");
+        assert_eq!(q.problem(), None);
+        q.store(vault, b"master").unwrap();
+        assert!(q.exists(vault) && q.key_file(vault).metadata().unwrap().len() > 65);
+        // Секрета в файлах нет.
+        for f in [q.file(vault), q.key_file(vault)] {
+            assert!(!std::fs::read(f).unwrap().windows(6).any(|w| w == b"master"));
+        }
+        q.delete(vault);
+        assert!(!q.exists(vault) && !q.key_file(vault).exists() && q.load(vault).is_err());
     }
 
     /// Нужна работающая служба паролей (gnome-keyring в контейнере, см. dev/desktop-test.sh).
